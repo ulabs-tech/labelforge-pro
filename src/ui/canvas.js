@@ -98,16 +98,26 @@ export class LabelCanvasController {
     const doc = store.getActiveDoc();
     const vpW = this.viewport.clientWidth || 720;
     const vpH = this.viewport.clientHeight || 480;
-    // Leave generous breathing room so off-canvas parked items stay comfortably visible
-    const padX = Math.max(88, vpW * 0.22);
-    const padY = Math.max(84, vpH * 0.22);
-    const scaleX = (vpW - padX) / (doc.width * PX_PER_MM_BASE);
-    const scaleY = (vpH - padY) / (doc.height * PX_PER_MM_BASE);
+    // Fit label plus any off-canvas parked items cleanly with comfortable breathing room
+    const bounds = { minX: 0, minY: 0, maxX: doc.width, maxY: doc.height };
+    for (const el of doc.elements || []) {
+      if (el.hidden) continue;
+      bounds.minX = Math.min(bounds.minX, el.x);
+      bounds.minY = Math.min(bounds.minY, el.y);
+      bounds.maxX = Math.max(bounds.maxX, el.x + el.w);
+      bounds.maxY = Math.max(bounds.maxY, el.y + el.h);
+    }
+    const contentW = bounds.maxX - bounds.minX;
+    const contentH = bounds.maxY - bounds.minY;
+    const padX = Math.max(56, vpW * 0.09);
+    const padY = Math.max(54, vpH * 0.11);
+    const scaleX = (vpW - padX) / (contentW * PX_PER_MM_BASE);
+    const scaleY = (vpH - padY) / (contentH * PX_PER_MM_BASE);
     store.zoom = clamp(Math.min(scaleX, scaleY), 0.35, 6.0);
-    const labelPxW = doc.width * this.pxPerMm();
-    const labelPxH = doc.height * this.pxPerMm();
-    store.panX = Math.round((vpW - labelPxW) / 2);
-    store.panY = Math.round((vpH - labelPxH) / 2 + 8);
+    const centerX = (bounds.minX + bounds.maxX) / 2;
+    const centerY = (bounds.minY + bounds.maxY) / 2;
+    store.panX = Math.round(vpW / 2 - centerX * this.pxPerMm());
+    store.panY = Math.round(vpH / 2 - centerY * this.pxPerMm());
     store.autoFitPending = false;
     this.applyTransform();
     this.renderElements();

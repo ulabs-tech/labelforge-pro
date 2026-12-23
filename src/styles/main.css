@@ -1442,28 +1442,57 @@ dialog::backdrop {
 .dlg-split {
   display: grid;
   grid-template-columns: 400px minmax(0, 1fr);
-  min-height: 500px;
+  min-height: 0;
+  flex: 1;
   max-height: calc(90vh - 56px);
   overflow: hidden;
 }
 
 .dlg-left {
-  padding: 18px 20px;
+  padding: 16px 18px;
   overflow-y: auto;
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
+}
+
+.dlg-left-flex {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.dlg-left-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dlg-left-sticky {
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  flex-shrink: 0;
 }
 
 .dlg-right {
-  padding: 18px 22px;
+  padding: 16px 20px;
   overflow-y: auto;
   background: #fafafa;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
+  min-height: 0;
 }
 
 .dlg-body {

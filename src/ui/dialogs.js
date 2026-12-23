@@ -104,7 +104,8 @@ export function openTemplateSettingsDialog() {
     title: 'Template Setting',
     bodyHtml: `
       <div class="dlg-split">
-        <div class="dlg-left">
+        <div class="dlg-left dlg-left-flex">
+          <div class="dlg-left-scroll">
           <div class="name-row">
             <label for="tpl-name">Name:</label>
             <input id="tpl-name" class="name-input-line" type="text" value="${esc(draft.name)}" autofocus />
@@ -191,8 +192,11 @@ export function openTemplateSettingsDialog() {
               </div>
             </details>
           </div>
+          </div>
 
-          <button type="button" class="btn btn-primary btn-block" id="tpl-save" style="margin-top:auto;">Save</button>
+          <div class="dlg-left-sticky">
+            <button type="button" class="btn btn-primary btn-block" id="tpl-save">Save</button>
+          </div>
         </div>
 
         <div class="dlg-right">
@@ -402,7 +406,8 @@ export function openPrintPreviewDialog() {
     className: 'dialog-wide',
     bodyHtml: `
       <div class="dlg-split" style="grid-template-columns:410px minmax(0,1fr);">
-        <div class="dlg-left">
+        <div class="dlg-left dlg-left-flex">
+          <div class="dlg-left-scroll">
           <div class="field">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <label for="prn-select" style="font-weight:650;font-size:13px;color:var(--text);">Printer</label>
@@ -485,7 +490,7 @@ export function openPrintPreviewDialog() {
                 <div class="field-grid-2">
                   <div class="field"><label for="prn-dither">Text / Dither</label>
                     <select id="prn-dither">
-                      ${DITHER_MODES.map((m) => `<option value="${m.id}" ${localCfg.ditherMode === m.id ? 'selected' : ''}>${m.name.split(' ')[0]} ${m.name.split(' ')[1] || ''}</option>`).join('')}
+                      ${DITHER_MODES.map((m) => `<option value="${m.id}" ${localCfg.ditherMode === m.id ? 'selected' : ''}>${esc(m.name.replace(/\s*\(.*\)\s*$/, ''))}</option>`).join('')}
                     </select>
                   </div>
                   <div class="field"><label for="prn-thresh">Threshold: <strong id="lbl-pth">${localCfg.threshold}</strong></label><input id="prn-thresh" type="range" min="80" max="220" value="${localCfg.threshold}" /></div>
@@ -504,9 +509,10 @@ export function openPrintPreviewDialog() {
               </div>
             </details>
           </div>
+          </div>
 
-          <div style="display:flex;flex-direction:column;gap:8px;margin-top:auto;">
-            <button type="button" class="btn btn-primary btn-block" id="prn-go" style="padding:10px 14px;font-size:13.5px;">
+          <div class="dlg-left-sticky">
+            <button type="button" class="btn btn-primary btn-block" id="prn-go" style="padding:9px 14px;font-size:13.5px;">
               ${UI_ICONS.print} Print
             </button>
             <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
@@ -1318,8 +1324,8 @@ export function openCodeViewerDialog(langLabel, pkg, filename) {
     `
   });
 
-  const previewText = pkg.text.length > 14000
-    ? `${pkg.text.slice(0, 14000)}\n\n... (${(pkg.text.length - 14000).toLocaleString()} more bytes in download)`
+  const previewText = pkg.text.length > 16000
+    ? `${pkg.text.slice(0, 12000)}\n\n... (${(pkg.text.length - 12400).toLocaleString()} bytes omitted in preview; full stream copied/downloaded) ...\n\n${pkg.text.slice(-400)}`
     : pkg.text;
   dlg.querySelector('#code-preview').textContent = previewText;
 

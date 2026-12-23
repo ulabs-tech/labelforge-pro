@@ -108,7 +108,7 @@ appRoot.innerHTML = `
       <select class="rib-select" id="rib-bc" aria-label="Barcode symbology" style="width:118px;">
         ${[...BARCODE_SYMBOLOGIES, ...BARCODE_2D_SYMBOLOGIES].map((s) => `<option value="${s.id}">${s.label}</option>`).join('')}
       </select>
-      <select class="rib-select" id="rib-stroke" aria-label="Line or border thickness" style="width:74px;">
+      <select class="rib-select" id="rib-stroke" aria-label="Line or border thickness" style="width:92px;">
         <option value="0.15">0.15mm</option>
         <option value="0.25">0.25mm</option>
         <option value="0.35" selected>0.35mm</option>
