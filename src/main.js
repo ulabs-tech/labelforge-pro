@@ -7,7 +7,7 @@
 import './styles/main.css';
 import { store, showToast, announce } from './state/store.js';
 import { UI_ICONS } from './data/icons.js';
-import { THERMAL_FONTS, createDefaultPBMC, makeId } from './data/presets.js';
+import { THERMAL_FONTS, createBlankDoc, makeId } from './data/presets.js';
 import { BARCODE_SYMBOLOGIES, BARCODE_2D_SYMBOLOGIES } from './engine/barcodeEngine.js';
 import { detectProfileFromName } from './engine/printerProfiles.js';
 import { analyzePrintQuality } from './engine/qualityDoctor.js';
@@ -17,6 +17,7 @@ import { importTmintPackage } from './engine/tmintFormat.js';
 import { formatMeasure, mmToDotsInt } from './engine/units.js';
 import { LabelCanvasController } from './ui/canvas.js';
 import { InspectorController } from './ui/inspector.js';
+import { SetupWizardController } from './ui/setupWizard.js';
 import {
   openTemplateSettingsDialog,
   openPrintPreviewDialog,
@@ -45,20 +46,20 @@ appRoot.innerHTML = `
   <div class="app-shell">
     <!-- Title / Multi-Document Tab Bar with Official Tagmint Wordmark -->
     <header class="titlebar">
-      <button type="button" class="brand brand-logo-wrap" id="btn-about" style="border:none;background:transparent;padding:2px 8px 2px 2px;" title="About Tagmint — Barcode Label Print">
+      <button type="button" class="brand brand-logo-wrap" id="btn-about" style="border:none;background:transparent;padding:2px 10px 2px 2px;" title="About Tagmint — Barcode Label Print">
         <img src="./tagmint-wordmark.png" alt="Tagmint — Barcode Label Print" class="brand-wordmark" />
       </button>
       <div class="tab-bar" role="tablist" aria-label="Open label templates" id="tab-bar"></div>
-      <button type="button" class="tab-add-btn" id="btn-new-tab" title="New Template Tab" aria-label="New template tab">${UI_ICONS.plus}</button>
+      <button type="button" class="tab-add-btn" id="btn-new-tab" title="New Blank Tag Tab" aria-label="New blank tag tab">${UI_ICONS.plus}</button>
       <div class="titlebar-right">
         <button type="button" class="printer-pill" id="btn-memory-pill" title="Persistent App Memory & Cache">
           <span class="tmint-pill">.tmint</span>
           <span id="mem-pill-lbl">Memory</span>
         </button>
-        <button type="button" class="printer-pill" id="btn-printer-pill" title="Manage Printers">
-          <span class="printer-dot" id="pill-dot"></span>
-          <span id="pill-name" style="overflow:hidden;text-overflow:ellipsis;">Zebra ZTC ZD230</span>
-          <span class="pill-lang" id="pill-lang">ZPL II</span>
+        <button type="button" class="printer-pill" id="btn-printer-pill" title="Manage Printers & Real-Time Status">
+          <span class="printer-dot warn" id="pill-dot"></span>
+          <span id="pill-name" style="overflow:hidden;text-overflow:ellipsis;">Setup Printer</span>
+          <span class="pill-lang" id="pill-lang">OFFLINE</span>
         </button>
       </div>
     </header>
@@ -67,10 +68,11 @@ appRoot.innerHTML = `
     <div class="main-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Main actions">
       <div class="tb-group" role="group" aria-label="Document">
         <button type="button" class="tb-btn" id="tb-menu" popovertarget="app-menu" aria-haspopup="menu" aria-expanded="false" title="Menu">${UI_ICONS.menu}<span>Menu</span></button>
+        <button type="button" class="tb-btn" id="tb-setup" title="Open Printer & Barcode Tag Setup Wizard">${UI_ICONS.printer}<span>Printer Setup</span></button>
         <button type="button" class="tb-btn" id="tb-create" title="Gallery & Saved Templates">${UI_ICONS.plusBox}<span>Templates</span></button>
         <button type="button" class="tb-btn" id="tb-import" title="Import .tmint Template (Ctrl/Cmd+O)">${UI_ICONS.upload}<span>Import</span></button>
         <button type="button" class="tb-btn" id="tb-save" title="Export .tmint Package (Ctrl/Cmd+S)">${UI_ICONS.save}<span>Save .tmint</span></button>
-        <button type="button" class="tb-btn tb-primary" id="tb-print" title="Print Preview & Send (Ctrl/Cmd+P)">${UI_ICONS.print}<span>Print</span></button>
+        <button type="button" class="tb-btn tb-primary" id="tb-print" title="Check Status, Preview & Print (Ctrl/Cmd+P)">${UI_ICONS.print}<span>Print</span></button>
       </div>
       <span role="separator" aria-orientation="vertical" class="tb-sep"></span>
       <div class="tb-group" role="group" aria-label="Layout">
@@ -187,8 +189,9 @@ appRoot.innerHTML = `
 
   <!-- Native App Menu Popover -->
   <div id="app-menu" popover class="app-menu-popover" aria-label="File and tools menu">
+    <button type="button" class="menu-item-btn" data-menu="wizard"><span>Printer &amp; Tag Setup Wizard…</span><span class="hint">Setup</span></button>
     <button type="button" class="menu-item-btn" data-menu="gallery"><span>Template Gallery &amp; Library…</span><span class="hint">Memory</span></button>
-    <button type="button" class="menu-item-btn" data-menu="new-blank"><span>New Blank Label</span><span class="hint">⌘N</span></button>
+    <button type="button" class="menu-item-btn" data-menu="new-blank"><span>New Blank Tag</span><span class="hint">⌘N</span></button>
     <button type="button" class="menu-item-btn" data-menu="open"><span>Import .tmint Template…</span><span class="hint">⌘O</span></button>
     <button type="button" class="menu-item-btn" data-menu="save"><span>Export .tmint Package…</span><span class="hint">⌘S</span></button>
     <button type="button" class="menu-item-btn" data-menu="save-lib"><span>Save Current to App Memory</span><span class="hint">Pin</span></button>
@@ -197,13 +200,16 @@ appRoot.innerHTML = `
     <button type="button" class="menu-item-btn" data-menu="export-png"><span>Export 1-Bit Crisp PNG</span><span class="hint">Lossless</span></button>
     <hr class="menu-divider"/>
     <button type="button" class="menu-item-btn" data-menu="memory"><span>App Memory &amp; Cache…</span><span class="hint">Fast</span></button>
-    <button type="button" class="menu-item-btn" data-menu="printers"><span>Printers &amp; LAN Setup…</span><span class="hint">All Brands</span></button>
+    <button type="button" class="menu-item-btn" data-menu="printers"><span>Printers &amp; LAN Setup…</span><span class="hint">Live</span></button>
     <button type="button" class="menu-item-btn" data-menu="doctor"><span>Print Quality Doctor…</span><span class="hint">Anti-Blur</span></button>
     <button type="button" class="menu-item-btn" data-menu="shortcuts"><span>Keyboard Shortcuts</span><span class="hint">?</span></button>
-    <button type="button" class="menu-item-btn" data-menu="about"><span>About Tagmint</span><span class="hint">v1.0</span></button>
+    <button type="button" class="menu-item-btn" data-menu="about"><span>About Tagmint</span><span class="hint">v1.1</span></button>
     <hr class="menu-divider"/>
-    <button type="button" class="menu-item-btn" data-menu="reset"><span>Reset Default PBMC Demo</span></button>
+    <button type="button" class="menu-item-btn" data-menu="reset"><span>Reset Workspace &amp; Re-Run Setup</span></button>
   </div>
+
+  <!-- First-Run 2-Step Printer & Barcode Tag Setup Wizard -->
+  <div id="setup-wizard-host" class="setup-wizard-host" hidden></div>
 
   <!-- Drag & Drop .tmint Overlay -->
   <div id="tmint-drop-overlay" class="tmint-drop-overlay" hidden>
@@ -232,6 +238,22 @@ const inspectorCtrl = new InspectorController(document.getElementById('inspector
   onOpenData: openDataStudioDialog
 });
 
+const wizardCtrl = new SetupWizardController(document.getElementById('setup-wizard-host'), {
+  onComplete: () => {
+    syncChrome();
+    canvasCtrl.render();
+    canvasCtrl.fitToScreen();
+    inspectorCtrl.render();
+    const p = store.getActivePrinter();
+    if (p && !p.isOfflinePlaceholder) store.checkLivePrinterStatus(p);
+  },
+  onImportTmint: () => openTmintPicker(),
+  onCancel: () => {
+    syncChrome();
+    canvasCtrl.fitToScreen();
+  }
+});
+
 function syncChrome() {
   const doc = store.getActiveDoc();
   const printer = store.getActivePrinter();
@@ -258,10 +280,24 @@ function syncChrome() {
   });
 
   const report = analyzePrintQuality({ template: doc, printer, printSettings: store.printSettings });
+  const live = store.livePrinterStatus?.printerId === printer.id ? store.livePrinterStatus : null;
   const pillDot = document.getElementById('pill-dot');
-  pillDot.className = `printer-dot ${report.grade.tone === 'good' ? '' : report.grade.tone}`;
-  document.getElementById('pill-name').textContent = printer.name.replace(/Technologies\s*/i, '').slice(0, 22);
-  document.getElementById('pill-lang').textContent = (store.printSettings.printMode || printer.language).toUpperCase();
+  const pillBtn = document.getElementById('btn-printer-pill');
+
+  if (printer.isOfflinePlaceholder) {
+    pillDot.className = 'printer-dot warn';
+    document.getElementById('pill-name').textContent = 'Setup Printer';
+    document.getElementById('pill-lang').textContent = 'OFFLINE';
+    pillBtn.title = 'Click to search USB/LAN printers or configure a printer';
+  } else {
+    const dotTone = live
+      ? (live.state === 'ready' ? '' : live.state === 'warning' ? 'warn' : 'bad')
+      : (printer.state === 'error' || printer.state === 'offline' ? 'bad' : printer.state === 'warning' ? 'warn' : '');
+    pillDot.className = `printer-dot ${dotTone}`;
+    document.getElementById('pill-name').textContent = printer.name.replace(/Technologies\s*/i, '').slice(0, 22);
+    document.getElementById('pill-lang').textContent = (store.printSettings.printMode || printer.language || 'ZPL').toUpperCase();
+    pillBtn.title = live ? `${printer.name} — ${live.stateLabel} (${live.details || ''})` : `${printer.name} — click to manage or check status`;
+  }
 
   const memLabel = store.library.length ? `${store.library.length} Saved` : 'Memory';
   document.getElementById('mem-pill-lbl').textContent = memLabel;
@@ -331,7 +367,23 @@ function syncChrome() {
 
 store.subscribe((topic) => {
   syncChrome();
-  if (topic === 'zoom' || topic === 'memory') return;
+  if (topic === 'zoom' || topic === 'status') return;
+  if (topic === 'memory') {
+    if (store.setupComplete && !document.getElementById('setup-wizard-host').hidden) {
+      wizardCtrl.hide();
+      canvasCtrl.render();
+      canvasCtrl.fitToScreen();
+      inspectorCtrl.render();
+    }
+    return;
+  }
+  if (topic === 'setup-complete') {
+    wizardCtrl.hide();
+    canvasCtrl.render();
+    canvasCtrl.fitToScreen();
+    inspectorCtrl.render();
+    return;
+  }
   if (topic === 'selection') {
     canvasCtrl.renderElements();
     inspectorCtrl.render();
@@ -348,12 +400,13 @@ async function handleImportRawText(text, sourceLabel = 'template.tmint') {
     return;
   }
   const count = store.applyTmintImport(pkg);
+  wizardCtrl.hide();
   if (pkg.warning) {
     showToast(`Imported ${pkg.name} (${pkg.warning})`, 'warn', 4200);
   } else {
     const extras = [];
     if (pkg.dataset?.rows?.length) extras.push(`${pkg.dataset.rows.length} batch rows`);
-    if (pkg.printerProfile?.name) extras.push('printer profile');
+    if (pkg.printerProfile?.name && !pkg.printerProfile.isOfflinePlaceholder) extras.push('printer profile');
     showToast(`Imported "${pkg.name}" (${count} tab${count > 1 ? 's' : ''}${extras.length ? ' + ' + extras.join(' + ') : ''})`, 'good', 3400);
   }
   announce(`Imported ${sourceLabel}`);
@@ -371,17 +424,17 @@ async function openTmintPicker() {
 }
 
 function createBlankTab() {
-  store.addDoc({
-    id: makeId('doc'),
-    name: `Label ${store.docs.length + 1}`,
-    width: 50, height: 25, columns: 1, colSpacing: 0, rows: 1, rowSpacing: 2,
-    sheetMode: 'roll', cornerRadius: 2, dpi: store.getActivePrinter().dpi || 203,
-    sensorType: 'gap', gapHeight: 2, safeMargin: 1.5, unit: 'mm',
-    elements: [
-      { id: makeId(), type: 'text', name: 'Heading', x: 3, y: 3, w: 40, h: 6, text: 'NEW LABEL', fontSize: 10, bold: true, align: 'left' }
-    ]
+  const cur = store.getActiveDoc();
+  const doc = createBlankDoc({
+    name: `Tag ${store.docs.length + 1}`,
+    width: cur?.width || 50,
+    height: cur?.height || 25,
+    columns: cur?.columns || 1,
+    colSpacing: cur?.colSpacing ?? 2,
+    dpi: store.getActivePrinter().dpi || store.printSettings.dpi || 203
   });
-  showToast('Created blank 50×25 mm label', 'good');
+  store.addDoc(doc);
+  showToast(`Opened blank ${doc.width}×${doc.height} mm tag`, 'good');
 }
 
 // Header & Toolbar Buttons
@@ -389,7 +442,11 @@ document.getElementById('btn-about').addEventListener('click', openAboutDialog);
 document.getElementById('btn-new-tab').addEventListener('click', createBlankTab);
 document.getElementById('btn-memory-pill').addEventListener('click', () => openMemoryManagerDialog({ onImportTmint: openTmintPicker }));
 document.getElementById('st-mem').addEventListener('click', () => openMemoryManagerDialog({ onImportTmint: openTmintPicker }));
-document.getElementById('btn-printer-pill').addEventListener('click', openPrinterManagerDialog);
+document.getElementById('btn-printer-pill').addEventListener('click', () => {
+  if (store.getActivePrinter().isOfflinePlaceholder) wizardCtrl.open();
+  else openPrinterManagerDialog({ onOpenWizard: () => wizardCtrl.open() });
+});
+document.getElementById('tb-setup').addEventListener('click', () => wizardCtrl.open());
 document.getElementById('tb-create').addEventListener('click', openGalleryDialog);
 document.getElementById('tb-import').addEventListener('click', openTmintPicker);
 document.getElementById('tb-save').addEventListener('click', openTmintExportDialog);
@@ -547,7 +604,8 @@ appMenu.querySelectorAll('[data-menu]').forEach((btn) => {
   btn.addEventListener('click', async () => {
     const cmd = btn.dataset.menu;
     appMenu.hidePopover?.();
-    if (cmd === 'gallery') openGalleryDialog();
+    if (cmd === 'wizard') wizardCtrl.open();
+    else if (cmd === 'gallery') openGalleryDialog();
     else if (cmd === 'new-blank') createBlankTab();
     else if (cmd === 'open') openTmintPicker();
     else if (cmd === 'save') openTmintExportDialog();
@@ -556,7 +614,7 @@ appMenu.querySelectorAll('[data-menu]').forEach((btn) => {
       showToast(`Pinned "${saved.name}" to persistent Tagmint memory`, 'good');
     } else if (cmd === 'import-data') openDataStudioDialog();
     else if (cmd === 'memory') openMemoryManagerDialog({ onImportTmint: openTmintPicker });
-    else if (cmd === 'printers') openPrinterManagerDialog();
+    else if (cmd === 'printers') openPrinterManagerDialog({ onOpenWizard: () => wizardCtrl.open() });
     else if (cmd === 'doctor') openQualityDoctorDialog();
     else if (cmd === 'shortcuts') openShortcutsDialog();
     else if (cmd === 'about') openAboutDialog();
@@ -567,13 +625,22 @@ appMenu.querySelectorAll('[data-menu]').forEach((btn) => {
       c.toBlob((b) => { if (b) downloadBlob(b, `${doc.name.replace(/\s+/g, '_')}_${dpi}dpi.png`, 'image/png'); });
       showToast(`Exported lossless 1-bit PNG (${c.width}×${c.height} px)`, 'good');
     } else if (cmd === 'reset') {
-      localStorage.removeItem('tagmint-fastboot-v1');
-      store.docs = [createDefaultPBMC()];
+      localStorage.removeItem('tagmint-fastboot-v2');
+      store.setupComplete = false;
+      store.activePrinterId = null;
+      store.livePrinterStatus = null;
+      store.docs = [createBlankDoc()];
       store.activeDocId = store.docs[0].id;
       store.selectedIds = [];
+      store.dataset = { fileName: '', columns: [], rows: [] };
+      store.previewRowIndex = -1;
       store.autoFitPending = true;
-      store.emit('doc');
-      showToast('Restored default PBMC NEW L template', 'info');
+      await store.flushSaveNow();
+      syncChrome();
+      canvasCtrl.render();
+      inspectorCtrl.render();
+      wizardCtrl.open();
+      showToast('Workspace cleared — ready for fresh printer & tag setup', 'info');
     }
   });
 });
@@ -711,12 +778,19 @@ if (store.desktop) {
     else if (cmd === 'toggle-mono') { store.previewMono = !store.previewMono; store.emit('view'); }
     else if (cmd === 'toggle-grid') { store.showGrid = !store.showGrid; store.emit('view'); }
     else if (cmd === 'template-settings') openTemplateSettingsDialog();
-    else if (cmd === 'open-printers') openPrinterManagerDialog();
+    else if (cmd === 'open-wizard') wizardCtrl.open();
+    else if (cmd === 'open-printers') openPrinterManagerDialog({ onOpenWizard: () => wizardCtrl.open() });
     else if (cmd === 'open-memory') openMemoryManagerDialog({ onImportTmint: openTmintPicker });
     else if (cmd === 'quality-doctor') openQualityDoctorDialog();
     else if (cmd === 'about') openAboutDialog();
     else if (cmd === 'shortcuts') openShortcutsDialog();
   });
+
+  if (store.desktop.getPlatformInfo) {
+    store.desktop.getPlatformInfo().then((info) => {
+      if (info?.platform) document.documentElement.dataset.platform = info.platform;
+    }).catch(() => {});
+  }
 
   if (store.desktop.onOpenTmintPath) {
     store.desktop.onOpenTmintPath(({ filePath, content }) => {
@@ -724,27 +798,41 @@ if (store.desktop) {
     });
   }
 
-  store.desktop.listPrinters().then((found) => {
-    if (found?.length) {
-      store.systemPrinters = found.map((p, idx) => {
-        const det = detectProfileFromName(`${p.name} ${p.description || ''}`);
-        return {
-          id: `os-${idx}-${p.osName}`,
-          osName: p.osName,
-          name: p.name,
-          brand: det.brand,
-          language: det.language,
-          dpi: det.dpi,
-          maxWidthMm: det.maxWidthMm,
-          connection: p.connection,
-          isSimulated: false
-        };
-      });
-      store.emit('printer');
-    }
-  }).catch(() => {});
+  if (store.setupComplete) {
+    store.desktop.listPrinters().then((found) => {
+      if (found?.length) {
+        store.systemPrinters = found.map((p, idx) => {
+          const det = detectProfileFromName(`${p.name} ${p.description || ''}`);
+          return {
+            id: `os-${idx}-${p.osName}`,
+            osName: p.osName,
+            name: p.name,
+            brand: det.brand,
+            language: det.language,
+            dpi: det.dpi,
+            maxWidthMm: det.maxWidthMm,
+            connection: p.connection,
+            state: p.state || 'ready',
+            stateLabel: p.stateLabel || 'Installed',
+            jobCount: p.jobCount || 0,
+            isDefault: Boolean(p.isDefault),
+            isSimulated: false
+          };
+        });
+        store.emit('printer', { skipSave: true });
+        const active = store.getActivePrinter();
+        if (active && !active.isOfflinePlaceholder) store.checkLivePrinterStatus(active);
+      }
+    }).catch(() => {});
+  }
 }
 
-// Initial Sync
+// Initial Sync — Launch straight into Printer Setup -> Barcode Tag Setup wizard on fresh start!
 syncChrome();
 canvasCtrl.fitToScreen();
+if (!store.setupComplete) {
+  wizardCtrl.open();
+} else {
+  const active = store.getActivePrinter();
+  if (active && !active.isOfflinePlaceholder) store.checkLivePrinterStatus(active);
+}

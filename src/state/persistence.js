@@ -9,10 +9,10 @@
  *    with .tmp rename + .bak recovery.
  */
 
-const DB_NAME = 'tagmint-memory-v1';
+const DB_NAME = 'tagmint-memory-v2';
 const DB_VERSION = 1;
-const LEGACY_STORAGE_KEYS = ['labelforge-pro-state-v1'];
-const FAST_BOOT_KEY = 'tagmint-fastboot-v1';
+const LEGACY_STORAGE_KEYS = [];
+const FAST_BOOT_KEY = 'tagmint-fastboot-v2';
 
 class LRUCache {
   constructor(limit = 160) {

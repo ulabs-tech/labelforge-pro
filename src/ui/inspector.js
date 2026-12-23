@@ -54,10 +54,14 @@ export class InspectorController {
     const layers = [...doc.elements].reverse();
     const hasData = store.dataset.rows.length > 0;
 
+    const printerLabel = printer.isOfflinePlaceholder
+      ? 'Offline / PDF Mode'
+      : `${esc(printer.name)} (${esc((printer.language || 'zpl').toUpperCase())})`;
+
     this.mountEl.innerHTML = `
       <div class="insp-head">
         <div>
-          <h2 class="insp-title">Editable element not selected</h2>
+          <h2 class="insp-title">${layers.length === 0 ? 'Blank Barcode Tag' : 'No element selected'}</h2>
           <div class="insp-subtitle">${esc(doc.name)} • ${doc.width}×${doc.height} mm</div>
         </div>
       </div>
@@ -95,17 +99,17 @@ export class InspectorController {
             Layout: <strong>${doc.columns || 1}-up ${doc.sheetMode === 'a4' ? 'A4 Sheet' : 'Roll'}</strong>
             ${doc.columns > 1 ? `(${doc.colSpacing || 0} mm gap)` : ''}<br/>
             Sensor: <strong>${doc.sensorType || 'gap'}</strong> • Radius: <strong>${doc.cornerRadius || 0} mm</strong><br/>
-            Printer: <strong>${esc(printer.brand)}</strong> (${printer.language.toUpperCase()})
+            Printer: <strong>${printerLabel}</strong>
           </div>
         </div>
 
         <div class="insp-section">
           <div class="insp-sec-title">
             <span>Layers (${layers.length})</span>
-            <span style="font-weight:400;text-transform:none;font-size:10px;">Off-canvas = Parked</span>
+            ${layers.length ? `<span style="font-weight:400;text-transform:none;font-size:10px;">Off-canvas = Parked</span>` : ''}
           </div>
           <div class="layer-list" role="list">
-            ${layers.map((el) => {
+            ${layers.length ? layers.map((el) => {
               const parked = el.x >= doc.width || el.y >= doc.height || el.x + el.w <= 0 || el.y + el.h <= 0;
               return `
                 <div class="layer-row${parked ? ' parked' : ''}" data-layer-id="${esc(el.id)}" role="listitem">
@@ -115,7 +119,11 @@ export class InspectorController {
                   <button type="button" class="layer-act" data-lock="${esc(el.id)}" title="${el.locked ? 'Unlock' : 'Lock'}" aria-label="Toggle lock">${el.locked ? UI_ICONS.lock : UI_ICONS.unlock}</button>
                 </div>
               `;
-            }).join('')}
+            }).join('') : `
+              <div class="empty-state-tip" style="border:1px dashed var(--border-strong);border-radius:7px;padding:12px 10px;">
+                Use the <strong>left toolbar</strong> to add Text, Barcode, QR Code, Image, Symbol, Date, Line, or Table onto your blank tag.
+              </div>
+            `}
           </div>
         </div>
 

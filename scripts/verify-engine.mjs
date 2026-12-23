@@ -6,7 +6,7 @@ import { compilePrinterStream } from '../src/engine/commandGenerators.js';
 import { parseDelimitedText, resolveElementValue } from '../src/engine/variableResolver.js';
 import { analyzePrintQuality, buildAutoOptimizePatch } from '../src/engine/qualityDoctor.js';
 import { exportTmintPackage, importTmintPackage, TMINT_MAGIC } from '../src/engine/tmintFormat.js';
-import { createDefaultPBMC, SAMPLE_BATCH_DATA } from '../src/data/presets.js';
+import { createDefaultPBMC, createBlankDoc, SAMPLE_BATCH_DATA } from '../src/data/presets.js';
 import { BUILTIN_PRINTER_PROFILES } from '../src/engine/printerProfiles.js';
 
 // 1. Units & Dot Alignment
@@ -124,3 +124,12 @@ const legacyRes = await importTmintPackage(JSON.stringify({ doc: pbmc }));
 assert.equal(legacyRes.ok, true);
 assert.equal(legacyRes.formatKind, 'legacy');
 console.log('✓ Tagmint .tmint container (TMINT1, SHA-256, asset dedupe, tamper detection, legacy compat) passed');
+
+// 8. Clean Blank Tag (Zero Dummy Defaults on First Run)
+const blank = createBlankDoc({ width: 60, height: 40, columns: 2, colSpacing: 3, dpi: 300 });
+assert.equal(blank.elements.length, 0, 'Fresh blank doc must have zero pre-populated elements');
+assert.equal(blank.width, 60);
+assert.equal(blank.height, 40);
+assert.equal(blank.columns, 2);
+assert.equal(blank.dpi, 300);
+console.log('✓ Clean blank barcode tag factory (zero dummy defaults) passed');

@@ -46,6 +46,35 @@ export function makeId(prefix = 'el') {
   return `${prefix}-${Date.now().toString(36)}-${uidCounter}`;
 }
 
+export function createBlankDoc(cfg = {}) {
+  return {
+    id: makeId('doc'),
+    name: (cfg.name || 'Untitled Tag').trim() || 'Untitled Tag',
+    category: 'Custom',
+    width: Number(cfg.width || 50),
+    height: Number(cfg.height || 25),
+    columns: Number(cfg.columns || 1),
+    colSpacing: Number(cfg.colSpacing ?? 2),
+    rows: Number(cfg.rows || 1),
+    rowSpacing: Number(cfg.rowSpacing ?? 2),
+    sheetMode: cfg.sheetMode || 'roll',
+    cornerRadius: Number(cfg.cornerRadius ?? 1.5),
+    xOffset: Number(cfg.xOffset || 0),
+    yOffset: Number(cfg.yOffset || 0),
+    gapHeight: Number(cfg.gapHeight ?? 2.5),
+    blackMarkHeight: Number(cfg.blackMarkHeight ?? 2),
+    tearOffOffset: Number(cfg.tearOffOffset || 0),
+    sensorType: cfg.sensorType || 'gap',
+    dpi: Number(cfg.dpi || 203),
+    mirror: Boolean(cfg.mirror),
+    invert: Boolean(cfg.invert),
+    safeMargin: Number(cfg.safeMargin ?? 1.5),
+    unit: cfg.unit || 'mm',
+    background: '#ffffff',
+    elements: []
+  };
+}
+
 export function createDefaultPBMC() {
   return {
     id: 'doc-pbmc-new-l',

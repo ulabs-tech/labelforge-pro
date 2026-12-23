@@ -19,31 +19,35 @@ jobs:
   prepare-release:
     runs-on: ubuntu-latest
     outputs:
+      version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
     steps:
+      - uses: actions/checkout@v4
       - id: meta
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          VERSION="$(node -p "require('./package.json').version")"
           TAG="${GITHUB_REF_NAME}"
-          if [[ "$TAG" != v* ]]; then TAG="v1.0.0"; fi
+          if [[ "$TAG" != v* ]]; then TAG="v${VERSION}"; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          NOTES="$(cat <<'EOF'
-          ## Tagmint — Barcode Label Print (macOS & Windows)
+          NOTES="$(cat <<EOF
+          ## Tagmint ${TAG} — Barcode Label Print (macOS & Windows)
 
           ### Downloads
-          - **macOS (Apple Silicon M1–M4)**: `Tagmint-1.0.0-mac-arm64.dmg` *(or `.zip`)*
-          - **macOS (Intel)**: `Tagmint-1.0.0-mac-x64.dmg` *(or `.zip`)*
-          - **Windows Installer (x64 + arm64)**: `Tagmint-Setup-1.0.0-win.exe`
-          - **Windows Portable (x64)**: `Tagmint-1.0.0-win-x64.exe`
+          - **macOS (Apple Silicon M1–M4)**: \`Tagmint-${VERSION}-mac-arm64.dmg\` *(or \`.zip\`)*
+          - **macOS (Intel)**: \`Tagmint-${VERSION}-mac-x64.dmg\` *(or \`.zip\`)*
+          - **Windows Installer (x64 + arm64)**: \`Tagmint-Setup-${VERSION}-win.exe\`
+          - **Windows Portable (x64)**: \`Tagmint-${VERSION}-win-x64.exe\`
 
-          > **First launch on macOS (unsigned / ad-hoc signed build):** Drag **Tagmint** into **Applications**, then right-click **Tagmint.app → Open** once (or run `xattr -cr /Applications/Tagmint.app` in Terminal).
+          > **First launch on macOS (unsigned / ad-hoc signed build):** Drag **Tagmint** into **Applications**, then right-click **Tagmint.app → Open** once (or run \`xattr -cr /Applications/Tagmint.app\` in Terminal).
 
-          ### Highlights
-          - **Official Tagmint Branding & Modern Navy/Mint UI**
-          - **Native Ultra-Sharp Thermal Engines**: ZPL II (`^GFA` ACS), TSPL/TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, exact-mm Vector PDF, and lossless 1-bit PNG
-          - **Unique `.tmint` Template File System**: SHA-256 checksum-verified portable packages storing layout, deduplicated embedded images, printer profile, print settings, and linked Excel/CSV batch data (drag-and-drop & OS double-click supported)
-          - **Three-Tier Persistent App Memory**: Hot LRU render caches + IndexedDB (`tagmint-memory-v1`) + Electron atomic disk store (`tagmint-memory.json` + `.bak` recovery)
+          ### What's Fixed & New in ${TAG}
+          - **First-Run Printer Setup & Barcode Tag Setup Wizard**: App launches straight into **Step 1: Printer Setup** (auto-searches installed OS/USB printers + scans local LAN on TCP port 9100 + manual IP test) → **Step 2: Barcode Tag Setup** (clean blank canvas — **zero dummy presets or fake printers**).
+          - **Larger, Crisp Tagmint Logo**: Enlarged wordmark in the titlebar (\`40px\`), setup wizard (\`56px\`), and About dialog (\`84px\`) with macOS traffic-light clearance.
+          - **Real-Time Printer Status Analyzer & Pre-Print Gate**: Live polling for Zebra ZPL \`~HS\` (paper out, head open, ribbon out, paused, temperature), TSPL \`<ESC>!?\` bitmask (jam, cover open, hardware error), Windows \`Get-Printer\` queue/offline state, and macOS CUPS \`lpstat\`/\`lpq\`. Automatically pauses printing on offline/faulted printers with clear inline diagnostics and an explicit override option.
+          - **Core Studio**: Native ZPL II (\`^GFA\` ACS), TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, exact-mm Vector PDF, lossless 1-bit PNG, SHA-256 verified \`.tmint\` packages, and persistent v2 app memory (\`tagmint-memory-v2\`).
           EOF
           )"
           if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
@@ -109,7 +113,9 @@ jobs:
       - name: Verify Tagmint print & .tmint engines
         run: npm run test:engine
       - name: Build macOS installers (.dmg & .zip for arm64 + x64)
-        run: bash scripts/build-mac-dmg-linux.sh 1.0.0
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: bash scripts/build-mac-dmg-linux.sh "$VERSION"
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:

@@ -1,9 +1,11 @@
 /**
- * Reactive central state store for Tagmint — Barcode Label Print.
- * Backed by three-tier persistent app memory (Hot LRU Cache + IndexedDB + Electron atomic disk store).
+ * Reactive central state store for Tagmint v1.1 — Barcode Label Print.
+ * Starts cleanly on the Printer Setup -> Barcode Tag Setup wizard with ZERO dummy presets.
+ * Persists real discovered/selected printers, tag configs, .tmint library, and print logs
+ * across Hot LRU Cache + IndexedDB + Electron atomic disk store.
  */
 
-import { createDefaultPBMC, makeId } from '../data/presets.js';
+import { createBlankDoc, makeId } from '../data/presets.js';
 import { BUILTIN_PRINTER_PROFILES } from '../engine/printerProfiles.js';
 import {
   memoryDB,
@@ -27,10 +29,11 @@ function getDesktopBridge() {
 class TagmintStore {
   constructor() {
     const saved = loadFastBootSnapshot();
-    const initialDoc = saved?.docs?.[0] || createDefaultPBMC();
+    const isFreshV2 = Boolean(saved && saved.schemaVersion === 2 && saved.setupComplete);
 
-    this.docs = saved?.docs || [initialDoc];
-    this.activeDocId = saved?.activeDocId || initialDoc.id;
+    this.setupComplete = isFreshV2;
+    this.docs = isFreshV2 && saved.docs?.length ? saved.docs : [createBlankDoc()];
+    this.activeDocId = isFreshV2 && saved.activeDocId ? saved.activeDocId : this.docs[0].id;
     this.selectedIds = [];
     this.clipboard = [];
     this.zoom = 2.8;
@@ -47,17 +50,20 @@ class TagmintStore {
     this.previewMono = false;
     this.activeTool = 'select';
 
-    // Printers & Print Settings
-    this.customPrinters = saved?.customPrinters || [];
+    // Real printers ONLY (no dummy pre-selected printer!)
+    this.customPrinters = isFreshV2 ? (saved.customPrinters || []) : [];
     this.systemPrinters = [];
-    this.activePrinterId = saved?.activePrinterId || BUILTIN_PRINTER_PROFILES[0].id;
+    this.lanPrinters = [];
+    this.activePrinterId = isFreshV2 ? (saved.activePrinterId || null) : null;
+    this.livePrinterStatus = null;
+
     this.printSettings = {
-      copies: 2,
-      printMode: 'zpl',
+      copies: 1,
+      printMode: 'pdf',
       dpi: 203,
-      darkness: 18,
+      darkness: 15,
       speed: 4,
-      mediaType: 'transfer',
+      mediaType: 'direct',
       postPrint: 'tear',
       ditherMode: 'threshold',
       threshold: 168,
@@ -67,24 +73,23 @@ class TagmintStore {
       skipSlots: 0,
       batchMode: 'single',
       batchFrom: 1,
-      batchTo: 5,
+      batchTo: 1,
       xOffset: 0,
       yOffset: 0,
-      ...(saved?.printSettings || {})
+      ...(isFreshV2 ? (saved.printSettings || {}) : {})
     };
 
     // Batch Data (Excel / CSV)
-    this.dataset = saved?.dataset || { fileName: '', columns: [], rows: [] };
+    this.dataset = isFreshV2 && saved.dataset ? saved.dataset : { fileName: '', columns: [], rows: [] };
     this.previewRowIndex = this.dataset.rows.length > 0 ? 0 : -1;
 
     // Persistent App Memory metadata
-    this.memorySource = saved ? 'fastboot' : 'fresh';
+    this.memorySource = isFreshV2 ? 'fastboot' : 'fresh';
     this.lastSavedAt = null;
     this.library = [];
     this.recentFiles = [];
     this.printLogs = [];
 
-    // Undo / Redo per doc
     this.history = new Map();
     this.listeners = new Set();
     this.desktop = getDesktopBridge();
@@ -108,13 +113,15 @@ class TagmintStore {
       this.recentFiles = recent;
       this.printLogs = logs;
 
-      if (hydrated?.data?.docs?.length && !this._hydrated) {
-        // Hydrate full dataset (e.g., >100 rows truncated from localStorage fastboot) or fresher disk memory
+      // Only hydrate schemaVersion === 2 snapshots so v1.0 dummy state never resurrects!
+      if (hydrated?.data?.schemaVersion === 2 && hydrated.data.setupComplete && !this._hydrated) {
         const incoming = hydrated.data;
-        const incomingHasMoreRows = (incoming.dataset?.rows?.length || 0) > (this.dataset?.rows?.length || 0);
-        if (this.memorySource === 'fresh' || incomingHasMoreRows || hydrated.source === 'disk') {
-          this.docs = incoming.docs;
-          this.activeDocId = incoming.activeDocId || incoming.docs[0].id;
+        if (!this.setupComplete || hydrated.source === 'disk' || (incoming.dataset?.rows?.length || 0) > (this.dataset?.rows?.length || 0)) {
+          this.setupComplete = true;
+          if (incoming.docs?.length) {
+            this.docs = incoming.docs;
+            this.activeDocId = incoming.activeDocId || incoming.docs[0].id;
+          }
           if (incoming.customPrinters) this.customPrinters = incoming.customPrinters;
           if (incoming.activePrinterId) this.activePrinterId = incoming.activePrinterId;
           if (incoming.printSettings) this.printSettings = { ...this.printSettings, ...incoming.printSettings };
@@ -141,13 +148,16 @@ class TagmintStore {
 
   emit(topic = 'all', { skipSave = false } = {}) {
     for (const fn of this.listeners) fn(topic);
-    if (!skipSave && topic !== 'zoom') this.scheduleSave();
+    if (!skipSave && topic !== 'zoom' && topic !== 'status' && this.setupComplete) {
+      this.scheduleSave();
+    }
   }
 
   serializeWorkspace() {
     return {
       app: 'Tagmint',
-      schemaVersion: 1,
+      schemaVersion: 2,
+      setupComplete: this.setupComplete,
       docs: this.docs,
       activeDocId: this.activeDocId,
       customPrinters: this.customPrinters,
@@ -183,6 +193,159 @@ class TagmintStore {
     this.lastSavedAt = new Date().toISOString();
   }
 
+  /* ── Real Printers, LAN Discovery & Live Status Analysis ── */
+
+  getConfiguredPrinters() {
+    const merged = [];
+    const seen = new Set();
+    for (const list of [this.systemPrinters, this.lanPrinters, this.customPrinters]) {
+      for (const p of list) {
+        const key = p.host ? `tcp:${p.host}:${p.port || 9100}` : `os:${p.osName || p.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(p);
+      }
+    }
+    return merged;
+  }
+
+  getAllPrinters() {
+    const real = this.getConfiguredPrinters();
+    if (real.length) return real;
+    return [this.getActivePrinter()];
+  }
+
+  getDriverReferenceProfiles() {
+    return BUILTIN_PRINTER_PROFILES;
+  }
+
+  getActivePrinter() {
+    const all = this.getConfiguredPrinters();
+    const found = all.find((p) => p.id === this.activePrinterId);
+    if (found) return found;
+    return {
+      id: 'offline-export',
+      name: 'No Printer Selected (Offline / PDF)',
+      brand: 'Offline',
+      language: this.printSettings.printMode || 'pdf',
+      dpi: Number(this.printSettings.dpi || 203),
+      maxWidthMm: 210,
+      mediaType: this.printSettings.mediaType || 'direct',
+      connection: 'Offline Mode',
+      isOfflinePlaceholder: true
+    };
+  }
+
+  async checkLivePrinterStatus(target = null) {
+    const printer = target || this.getActivePrinter();
+    if (!printer || printer.isOfflinePlaceholder) {
+      const res = {
+        reachable: false,
+        state: 'warning',
+        stateLabel: 'Offline Export Mode',
+        canPrint: false,
+        isOffline: true,
+        details: 'No physical printer is selected. Connect a USB/LAN printer or export PDF / raw commands.',
+        checks: { network: false },
+        checkedAt: new Date().toISOString()
+      };
+      this.livePrinterStatus = res;
+      this.emit('status', { skipSave: true });
+      return res;
+    }
+
+    if (!this.desktop?.getPrinterStatus) {
+      const res = {
+        reachable: false,
+        state: 'warning',
+        stateLabel: 'Desktop App Required',
+        canPrint: false,
+        isBrowserPreview: true,
+        details: 'Real-time USB/LAN status requires the macOS or Windows Tagmint desktop app.',
+        checks: { network: false },
+        checkedAt: new Date().toISOString()
+      };
+      this.livePrinterStatus = res;
+      this.emit('status', { skipSave: true });
+      return res;
+    }
+
+    try {
+      const raw = await this.desktop.getPrinterStatus({
+        host: printer.host || null,
+        port: printer.port || 9100,
+        language: printer.language || this.printSettings.printMode || 'zpl',
+        printerName: printer.osName || printer.name
+      });
+      const res = { ...raw, printerId: printer.id, checkedAt: new Date().toISOString() };
+      this.livePrinterStatus = res;
+      this.emit('status', { skipSave: true });
+      return res;
+    } catch (err) {
+      const res = {
+        reachable: false,
+        state: 'offline',
+        stateLabel: 'Status Check Failed',
+        canPrint: false,
+        details: err.message,
+        checks: { network: false },
+        checkedAt: new Date().toISOString()
+      };
+      this.livePrinterStatus = res;
+      this.emit('status', { skipSave: true });
+      return res;
+    }
+  }
+
+  completeSetup({ printer = null, tagConfig = {} }) {
+    if (printer && !printer.isOfflinePlaceholder) {
+      if (!this.getConfiguredPrinters().some((p) => p.id === printer.id)) {
+        this.customPrinters.unshift({ ...clone(printer), isCustom: true });
+      }
+      this.activePrinterId = printer.id;
+      this.printSettings.dpi = Number(tagConfig.dpi || printer.dpi || 203);
+      this.printSettings.printMode = tagConfig.printMode || printer.language || 'zpl';
+      this.printSettings.mediaType = tagConfig.mediaType || printer.mediaType || 'transfer';
+      this.printSettings.darkness = Number(tagConfig.darkness ?? printer.darkness ?? 16);
+      this.printSettings.speed = Number(tagConfig.speed ?? printer.speed ?? 4);
+    } else {
+      this.activePrinterId = null;
+      this.printSettings.dpi = Number(tagConfig.dpi || 203);
+      this.printSettings.printMode = tagConfig.printMode || 'pdf';
+      this.printSettings.mediaType = tagConfig.mediaType || 'direct';
+    }
+
+    const doc = createBlankDoc({
+      name: tagConfig.name || `Tag ${tagConfig.width || 50}x${tagConfig.height || 25}`,
+      width: tagConfig.width || 50,
+      height: tagConfig.height || 25,
+      columns: tagConfig.columns || 1,
+      colSpacing: tagConfig.colSpacing ?? 2,
+      rows: tagConfig.rows || 1,
+      rowSpacing: tagConfig.rowSpacing ?? 2,
+      sheetMode: tagConfig.sheetMode || 'roll',
+      sensorType: tagConfig.sensorType || 'gap',
+      gapHeight: tagConfig.gapHeight ?? 2.5,
+      cornerRadius: tagConfig.cornerRadius ?? 1.5,
+      dpi: Number(tagConfig.dpi || this.printSettings.dpi || 203),
+      safeMargin: 1.5,
+      unit: tagConfig.unit || 'mm'
+    });
+
+    // Replace empty initial doc on first setup; add a new tab on subsequent setups
+    if (!this.setupComplete && this.docs.length === 1 && (this.docs[0].elements || []).length === 0) {
+      this.docs = [doc];
+    } else {
+      this.docs.push(doc);
+    }
+    this.activeDocId = doc.id;
+    this.selectedIds = [];
+    this.setupComplete = true;
+    this.autoFitPending = true;
+    this.emit('setup-complete');
+    this.flushSaveNow();
+  }
+
   /* ── Persistent Library, Recent .tmint & Print Job Logs ── */
 
   async saveActiveToLibrary(customName = null) {
@@ -213,13 +376,7 @@ class TagmintStore {
   async recordRecentFile({ name, dimensions, columns, rowCount = 0, format = 'tmint', filePath = null }) {
     const key = filePath || `${name}-${dimensions}`;
     const entry = {
-      key,
-      name,
-      dimensions,
-      columns,
-      rowCount,
-      format,
-      filePath,
+      key, name, dimensions, columns, rowCount, format, filePath,
       openedAt: new Date().toISOString()
     };
     await memoryDB.putRecentFile(entry);
@@ -230,12 +387,7 @@ class TagmintStore {
   async recordPrintJob({ templateName, printerName, mode, dpi, labels, bytes = 0 }) {
     const entry = {
       id: makeId('job'),
-      templateName,
-      printerName,
-      mode,
-      dpi,
-      labels,
-      bytes,
+      templateName, printerName, mode, dpi, labels, bytes,
       printedAt: new Date().toISOString()
     };
     await memoryDB.putPrintLog(entry);
@@ -250,8 +402,7 @@ class TagmintStore {
   applyTmintImport(pkg) {
     if (!pkg?.ok || !pkg.templates?.length) return 0;
 
-    // Import embedded custom printer profile if not already present
-    if (pkg.printerProfile?.name && !this.getAllPrinters().some((p) => p.name === pkg.printerProfile.name)) {
+    if (pkg.printerProfile?.name && !pkg.printerProfile.isOfflinePlaceholder && !this.getConfiguredPrinters().some((p) => p.name === pkg.printerProfile.name)) {
       const p = { ...clone(pkg.printerProfile), id: makeId('printer'), isCustom: true, isSimulated: false };
       this.customPrinters.unshift(p);
       this.activePrinterId = p.id;
@@ -279,8 +430,9 @@ class TagmintStore {
     }
     this.activeDocId = openedId || this.activeDocId;
     this.selectedIds = [];
+    this.setupComplete = true;
     this.autoFitPending = true;
-    this.emit('doc');
+    this.emit('setup-complete');
     this.recordRecentFile({
       name: pkg.name,
       dimensions: pkg.meta?.dimensions || `${pkg.templates[0].width}x${pkg.templates[0].height}mm`,
@@ -289,15 +441,6 @@ class TagmintStore {
       format: pkg.formatKind || 'tmint'
     });
     return pkg.templates.length;
-  }
-
-  getAllPrinters() {
-    return [...this.systemPrinters, ...this.customPrinters, ...BUILTIN_PRINTER_PROFILES];
-  }
-
-  getActivePrinter() {
-    const all = this.getAllPrinters();
-    return all.find((p) => p.id === this.activePrinterId) || BUILTIN_PRINTER_PROFILES[0];
   }
 
   getActiveDoc() {
@@ -555,12 +698,15 @@ class TagmintStore {
   setActivePrinter(id) {
     this.activePrinterId = id;
     const p = this.getActivePrinter();
-    if (p) {
+    if (p && !p.isOfflinePlaceholder) {
       this.printSettings.dpi = p.dpi;
       this.printSettings.printMode = p.language;
       this.printSettings.darkness = p.darkness ?? 15;
       this.printSettings.speed = p.speed ?? 4;
       this.printSettings.mediaType = p.mediaType === 'sheet' ? 'direct' : (p.mediaType || 'transfer');
+      this.checkLivePrinterStatus(p);
+    } else {
+      this.livePrinterStatus = null;
     }
     this.emit('printer');
   }
@@ -575,7 +721,7 @@ class TagmintStore {
   removeCustomPrinter(id) {
     this.customPrinters = this.customPrinters.filter((p) => p.id !== id);
     if (this.activePrinterId === id) {
-      this.activePrinterId = BUILTIN_PRINTER_PROFILES[0].id;
+      this.activePrinterId = this.getConfiguredPrinters()[0]?.id || null;
     }
     this.emit('printer');
   }

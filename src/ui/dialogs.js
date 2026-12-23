@@ -376,10 +376,13 @@ function buildPrintJobSlots(doc, ps) {
 export function openPrintPreviewDialog() {
   const doc = store.getActiveDoc();
   const printers = store.getAllPrinters();
+  const activePrinter = store.getActivePrinter();
   const ps = store.printSettings;
   let pageIdx = 0;
   let loupeEnabled = false;
   let cachedRows = [];
+  let statusTimer = null;
+  let latestStatus = store.livePrinterStatus?.printerId === activePrinter.id ? store.livePrinterStatus : null;
 
   const localCfg = {
     xOffset: Number(ps.xOffset ?? doc.xOffset ?? 0),
@@ -388,10 +391,10 @@ export function openPrintPreviewDialog() {
     height: Number(doc.height),
     colSpacing: Number(doc.colSpacing || 0),
     columns: Number(doc.columns || 1),
-    copies: Number(ps.copies || 2),
-    printMode: ps.printMode || store.getActivePrinter().language || 'zpl',
-    dpi: Number(ps.dpi || store.getActivePrinter().dpi || doc.dpi || 203),
-    darkness: Number(ps.darkness ?? 18),
+    copies: Number(ps.copies || 1),
+    printMode: ps.printMode || activePrinter.language || 'pdf',
+    dpi: Number(ps.dpi || activePrinter.dpi || doc.dpi || 203),
+    darkness: Number(ps.darkness ?? 16),
     speed: Number(ps.speed ?? 4),
     mediaType: ps.mediaType || 'transfer',
     postPrint: ps.postPrint || 'tear',
@@ -411,21 +414,34 @@ export function openPrintPreviewDialog() {
     title: 'Printing preview',
     className: 'dialog-wide',
     bodyHtml: `
-      <div class="dlg-split" style="grid-template-columns:410px minmax(0,1fr);">
+      <div class="dlg-split" style="grid-template-columns:420px minmax(0,1fr);">
         <div class="dlg-left dlg-left-flex">
           <div class="dlg-left-scroll">
           <div class="field">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <label for="prn-select" style="font-weight:650;font-size:13px;color:var(--text);">Printer</label>
               <div style="display:flex;gap:4px;">
-                <button type="button" class="layer-act" id="prn-refresh" title="Discover OS printers">${UI_ICONS.refresh}</button>
+                <button type="button" class="layer-act" id="prn-refresh" title="Search installed OS printers">${UI_ICONS.refresh}</button>
                 <button type="button" class="btn-link" id="prn-manage" style="font-size:11px;">Manage All</button>
               </div>
             </div>
             <select id="prn-select">
-              ${printers.map((p) => `<option value="${esc(p.id)}" ${p.id === store.activePrinterId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+              ${printers.map((p) => `<option value="${esc(p.id)}" ${p.id === activePrinter.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
             </select>
             <span id="prn-conn-note" style="font-size:10.5px;color:var(--text-muted);"></span>
+          </div>
+
+          <!-- Real-Time Printer Status Analyzer -->
+          <div class="live-status-panel" id="prn-live-status" aria-live="polite">
+            <div class="live-status-head">
+              <span class="live-status-title">
+                <span class="printer-dot warn" id="prn-status-dot"></span>
+                <span id="prn-status-label">Checking real-time status…</span>
+              </span>
+              <button type="button" class="btn btn-sm" id="prn-check-status" style="padding:2px 8px;font-size:10.5px;">Re-check</button>
+            </div>
+            <div class="live-status-detail" id="prn-status-detail">Analyzing printer connectivity, media, printhead, and queue…</div>
+            <div class="status-chips" id="prn-status-chips"></div>
           </div>
 
           <div class="field-grid-2">
@@ -518,6 +534,13 @@ export function openPrintPreviewDialog() {
           </div>
 
           <div class="dlg-left-sticky">
+            <div id="prn-status-alert" class="status-block-alert" hidden>
+              <div id="prn-status-alert-msg"></div>
+              <div class="status-block-actions">
+                <button type="button" class="btn btn-sm" id="prn-alert-recheck">Re-check Status</button>
+                <button type="button" class="btn btn-sm btn-danger" id="prn-alert-override">Send Anyway</button>
+              </div>
+            </div>
             <button type="button" class="btn btn-primary btn-block" id="prn-go" style="padding:9px 14px;font-size:13.5px;">
               ${UI_ICONS.print} Print
             </button>
@@ -569,7 +592,94 @@ export function openPrintPreviewDialog() {
   loupe.innerHTML = `<canvas width="140" height="140"></canvas>`;
   document.body.appendChild(loupe);
   const loupeCtx = loupe.querySelector('canvas').getContext('2d');
-  dlg.addEventListener('close', () => loupe.remove());
+  dlg.addEventListener('close', () => {
+    loupe.remove();
+    if (statusTimer) clearInterval(statusTimer);
+  });
+
+  const statusPanelEl = dlg.querySelector('#prn-live-status');
+  const statusDotEl = dlg.querySelector('#prn-status-dot');
+  const statusLabelEl = dlg.querySelector('#prn-status-label');
+  const statusDetailEl = dlg.querySelector('#prn-status-detail');
+  const statusChipsEl = dlg.querySelector('#prn-status-chips');
+  const statusAlertEl = dlg.querySelector('#prn-status-alert');
+  const statusAlertMsgEl = dlg.querySelector('#prn-status-alert-msg');
+
+  const renderStatusPanel = (st) => {
+    latestStatus = st;
+    if (!st) return;
+    const tone = st.state === 'ready' ? 'ready' : st.state === 'error' ? 'error' : st.state === 'offline' ? 'offline' : 'warning';
+    statusPanelEl.className = `live-status-panel ${tone}`;
+    statusDotEl.className = `printer-dot ${st.state === 'ready' ? '' : st.state === 'warning' ? 'warn' : 'bad'}`;
+    statusLabelEl.textContent = st.stateLabel || (st.state === 'ready' ? 'Ready to Print' : 'Status Unknown');
+    statusDetailEl.textContent = st.details || '';
+
+    const chips = [];
+    const chk = st.checks || {};
+    if (chk.network !== undefined) {
+      chips.push(`<span class="status-chip ${chk.network ? 'ok' : 'bad'}">${chk.network ? '● Link OK' : '✕ Offline'}</span>`);
+    }
+    if (chk.headClosed !== undefined) {
+      chips.push(`<span class="status-chip ${chk.headClosed ? 'ok' : 'bad'}">${chk.headClosed ? 'Head Closed' : 'Head Open!'}</span>`);
+    }
+    if (chk.mediaOk !== undefined) {
+      chips.push(`<span class="status-chip ${chk.mediaOk ? 'ok' : 'bad'}">${chk.mediaOk ? 'Media OK' : 'Paper Out / Jam!'}</span>`);
+    }
+    if (chk.ribbonOk !== undefined) {
+      chips.push(`<span class="status-chip ${chk.ribbonOk ? 'ok' : 'bad'}">${chk.ribbonOk ? 'Ribbon OK' : 'Ribbon Out!'}</span>`);
+    }
+    if (chk.paused) {
+      chips.push(`<span class="status-chip warn">Paused</span>`);
+    }
+    if (Number(st.jobCount) > 0) {
+      chips.push(`<span class="status-chip warn">${st.jobCount} queued</span>`);
+    }
+    if (st.latencyMs !== undefined && st.reachable) {
+      chips.push(`<span class="status-chip">${st.latencyMs} ms</span>`);
+    }
+    statusChipsEl.innerHTML = chips.join('');
+
+    if (st.canPrint) {
+      statusAlertEl.hidden = true;
+    }
+  };
+
+  let checkingStatus = false;
+  const refreshLiveStatus = async (showSpinner = false) => {
+    if (checkingStatus) return latestStatus;
+    const printer = store.getActivePrinter();
+    checkingStatus = true;
+    const checkBtn = dlg.querySelector('#prn-check-status');
+    if (showSpinner) {
+      statusLabelEl.textContent = 'Analyzing live status…';
+      statusPanelEl.className = 'live-status-panel';
+      statusDotEl.className = 'printer-dot warn';
+      if (checkBtn) checkBtn.disabled = true;
+    }
+    try {
+      const st = await store.checkLivePrinterStatus(printer);
+      renderStatusPanel(st);
+      return st;
+    } finally {
+      checkingStatus = false;
+      if (checkBtn) checkBtn.disabled = false;
+    }
+  };
+
+  dlg.querySelector('#prn-check-status').addEventListener('click', () => refreshLiveStatus(true));
+  dlg.querySelector('#prn-alert-recheck').addEventListener('click', async () => {
+    const st = await refreshLiveStatus(true);
+    if (st?.canPrint) showToast('Printer is now Ready to Print!', 'good');
+  });
+
+  if (latestStatus) renderStatusPanel(latestStatus);
+  refreshLiveStatus(true);
+  if (store.isElectron) {
+    statusTimer = setInterval(() => {
+      const p = store.getActivePrinter();
+      if (p && !p.isOfflinePlaceholder) refreshLiveStatus(false);
+    }, 3000);
+  }
 
   const canvasEl = dlg.querySelector('#prn-canvas');
   const stageEl = dlg.querySelector('#prn-stage');
@@ -600,9 +710,9 @@ export function openPrintPreviewDialog() {
     const modeMeta = getPrintModeMeta(localCfg.printMode);
     dlg.querySelector('#prn-mode-desc').textContent = modeMeta.desc;
     dlg.querySelector('#prn-mode-pill').textContent = modeMeta.shortName;
-    dlg.querySelector('#prn-conn-note').textContent = store.isElectron && !printer.isSimulated
-      ? `Connected via ${printer.connection}`
-      : `${printer.connection} • ${printer.isSimulated ? 'Preview Profile (ready for raw download or desktop OS print)' : 'Custom Printer'}`;
+    dlg.querySelector('#prn-conn-note').textContent = printer.isOfflinePlaceholder
+      ? 'Offline Mode — exports exact-mm PDF, PNG, or raw thermal file.'
+      : `${printer.connection || 'USB / Driver'}${printer.host ? ` • Real-time TCP:${printer.port || 9100} telemetry` : ' • Real-time OS queue telemetry'}`;
     dlg.querySelector('#prn-meta-size').textContent = `Size: ${localCfg.width} × ${localCfg.height} mm   Columns: ${localCfg.columns}`;
     dlg.querySelector('#lbl-dark').textContent = localCfg.darkness;
     dlg.querySelector('#lbl-spd').textContent = `${localCfg.speed} ips`;
@@ -683,14 +793,16 @@ export function openPrintPreviewDialog() {
   dlg.querySelector('#prn-select').addEventListener('change', (e) => {
     store.setActivePrinter(e.target.value);
     const p = store.getActivePrinter();
-    localCfg.dpi = p.dpi;
-    localCfg.printMode = p.language;
-    localCfg.darkness = p.darkness ?? 15;
-    localCfg.speed = p.speed ?? 4;
+    localCfg.dpi = p.dpi || localCfg.dpi;
+    localCfg.printMode = p.language || localCfg.printMode;
+    localCfg.darkness = p.darkness ?? localCfg.darkness;
+    localCfg.speed = p.speed ?? localCfg.speed;
     dlg.querySelector('#prn-dpi').value = localCfg.dpi;
     dlg.querySelector('#prn-mode').value = localCfg.printMode;
     dlg.querySelector('#prn-dark').value = localCfg.darkness;
     dlg.querySelector('#prn-spd').value = localCfg.speed;
+    statusAlertEl.hidden = true;
+    refreshLiveStatus(true);
     renderPreview();
   });
 
@@ -726,9 +838,9 @@ export function openPrintPreviewDialog() {
   dlg.querySelector('#prn-next').addEventListener('click', () => { if (pageIdx < cachedRows.length - 1) { pageIdx++; renderPreview(); } });
 
   dlg.querySelector('#prn-refresh').addEventListener('click', async () => {
-    if (store.isElectron) {
-      const found = await window.labelForgeDesktop.listPrinters();
-      store.systemPrinters = found.map((p, idx) => {
+    if (store.desktop?.listPrinters) {
+      const found = await store.desktop.listPrinters();
+      store.systemPrinters = (found || []).map((p, idx) => {
         const det = detectProfileFromName(`${p.name} ${p.description || ''}`);
         return {
           id: `os-${idx}-${p.osName}`,
@@ -739,15 +851,19 @@ export function openPrintPreviewDialog() {
           dpi: det.dpi,
           maxWidthMm: det.maxWidthMm,
           connection: p.connection,
+          state: p.state || 'ready',
+          stateLabel: p.stateLabel || 'Ready',
+          jobCount: p.jobCount || 0,
+          isDefault: Boolean(p.isDefault),
           isSimulated: false
         };
       });
       store.emit('printer');
       dlg.close('refresh');
       openPrintPreviewDialog();
-      showToast(`Found ${found.length} system printer(s)`, 'good');
+      showToast(`Found ${found.length} installed printer(s)`, 'good');
     } else {
-      showToast('In browser preview: add LAN printers via "Manage All" or run macOS/Windows desktop app for USB auto-discovery', 'info', 3400);
+      showToast('USB/OS printer auto-discovery runs inside the macOS & Windows Tagmint desktop app.', 'info', 3400);
     }
   });
 
@@ -800,9 +916,35 @@ export function openPrintPreviewDialog() {
     showToast(`Downloaded ${lang.toUpperCase()} calibration test strip (${localCfg.dpi} DPI)`, 'good');
   });
 
-  dlg.querySelector('#prn-go').addEventListener('click', async () => {
-    const { all, job } = await renderAllRowsForOutput();
+  const executePrint = async (bypassStatusGate = false) => {
     const printer = store.getActivePrinter();
+    const goBtn = dlg.querySelector('#prn-go');
+    const isFileExport = !localCfg.callSystemPrint && (localCfg.printMode === 'pdf' || localCfg.printMode === 'png');
+
+    // Mandatory Real-Time Printer Status Check before dispatching any physical job
+    if (!bypassStatusGate && !isFileExport && !printer.isOfflinePlaceholder && store.isElectron && (printer.host || printer.osName)) {
+      const origHtml = goBtn.innerHTML;
+      goBtn.disabled = true;
+      goBtn.textContent = 'Analyzing printer status…';
+      let st;
+      try {
+        st = await store.checkLivePrinterStatus(printer);
+        renderStatusPanel(st);
+      } finally {
+        goBtn.disabled = false;
+        goBtn.innerHTML = origHtml;
+      }
+
+      if (!st || !st.canPrint || st.state === 'offline' || st.state === 'error') {
+        statusAlertMsgEl.innerHTML = `<strong>Print paused — ${esc(st?.stateLabel || 'Printer Not Ready')}</strong><br/>${esc(st?.details || 'Resolve the printer issue above and re-check, or click Send Anyway to override.')}`;
+        statusAlertEl.hidden = false;
+        showToast(`Blocked print: ${st?.stateLabel || 'Printer offline / faulted'}`, 'bad', 4200);
+        return;
+      }
+    }
+
+    statusAlertEl.hidden = true;
+    const { all, job } = await renderAllRowsForOutput();
 
     // System print path (Brother / Dymo / Laser / Inkjet / macOS+Windows OS dialog)
     if (localCfg.callSystemPrint || localCfg.printMode === 'system') {
@@ -846,9 +988,9 @@ export function openPrintPreviewDialog() {
       yOffsetMm: localCfg.yOffset
     });
 
-    if (store.isElectron && (printer.host || printer.osName)) {
+    if (store.desktop?.sendRawPrint && (printer.host || printer.osName)) {
       try {
-        const res = await window.labelForgeDesktop.sendRawPrint({
+        const res = await store.desktop.sendRawPrint({
           host: printer.host,
           port: printer.port || 9100,
           printerName: printer.osName,
@@ -863,11 +1005,14 @@ export function openPrintPreviewDialog() {
       return;
     }
 
-    // Browser preview fallback: download ready-to-print raw thermal command file
+    // Browser preview / Offline fallback: download ready-to-print raw thermal command file
     downloadBlob(pkg.bytes, `${doc.name.replace(/\s+/g, '_')}_${localCfg.dpi}dpi.${pkg.ext}`, pkg.mime);
     showToast(`Downloaded razor-sharp ${localCfg.printMode.toUpperCase()} job (${pkg.bytes.length} bytes, ${job.totalLabels} labels)`, 'good', 3600);
     store.recordPrintJob({ templateName: doc.name, printerName: printer.name, mode: localCfg.printMode, dpi: localCfg.dpi, labels: job.totalLabels, bytes: pkg.bytes.length });
-  });
+  };
+
+  dlg.querySelector('#prn-go').addEventListener('click', () => executePrint(false));
+  dlg.querySelector('#prn-alert-override').addEventListener('click', () => executePrint(true));
 
   renderPreview();
 }
@@ -972,7 +1117,7 @@ export function openQualityDoctorDialog() {
     btn.addEventListener('click', () => {
       const key = btn.dataset.fix;
       if (key === 'switch-native-mode') {
-        store.setPrintSettings({ printMode: printer.language });
+        store.setPrintSettings({ printMode: printer.isOfflinePlaceholder ? 'zpl' : printer.language });
       } else if (key === 'sync-dpi') {
         store.updateDoc({ dpi: printer.dpi });
         store.setPrintSettings({ dpi: printer.dpi });
@@ -1258,24 +1403,28 @@ export function openGalleryDialog() {
 
 /* ───────────────────────── 6. UNIVERSAL PRINTER MANAGER ───────────────────────── */
 
-export function openPrinterManagerDialog() {
-  const printers = store.getAllPrinters();
+export function openPrinterManagerDialog({ onOpenWizard = null } = {}) {
+  const realPrinters = store.getConfiguredPrinters();
+  const refProfiles = store.getDriverReferenceProfiles();
+
   const dlg = createModal({
     id: 'dlg-printers',
-    title: 'Printers & Universal Driver Support (macOS / Windows)',
+    title: 'Printers & LAN Discovery (macOS / Windows)',
     bodyHtml: `
       <div class="dlg-body">
-        <div>
-          <div class="insp-sec-title" style="margin-bottom:6px;">Supported Brands &amp; Native Languages</div>
-          <div class="brand-pills">
-            ${ALL_SUPPORTED_BRANDS.map((b) => `<span class="brand-pill">${esc(b)}</span>`).join('')}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <button type="button" class="btn btn-sm" id="pm-scan-os">${UI_ICONS.refresh} Search Installed</button>
+            <button type="button" class="btn btn-primary btn-sm" id="pm-scan-lan">${UI_ICONS.refresh} Scan LAN (9100)</button>
+            ${onOpenWizard ? `<button type="button" class="btn btn-sm" id="pm-wizard">Open Setup Wizard</button>` : ''}
           </div>
+          <span style="font-size:11.5px;color:var(--text-muted);">${realPrinters.length} real printer${realPrinters.length === 1 ? '' : 's'} configured</span>
         </div>
 
         <div style="border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:var(--surface-muted);">
-          <div style="font-weight:650;font-size:12.5px;margin-bottom:8px;">Add Network (LAN TCP:9100) or Custom Printer Profile</div>
-          <div style="display:grid;grid-template-columns:1.3fr 1fr 0.8fr 0.8fr auto;gap:7px;align-items:end;">
-            <div class="field"><label for="cp-name">Printer Name</label><input id="cp-name" type="text" placeholder="Zebra Packing Room" /></div>
+          <div style="font-weight:650;font-size:12.5px;margin-bottom:8px;">Add Network (LAN TCP:9100) or Custom Printer</div>
+          <div style="display:grid;grid-template-columns:1.25fr 1fr 0.75fr 0.75fr auto;gap:7px;align-items:end;">
+            <div class="field"><label for="cp-name">Printer Name</label><input id="cp-name" type="text" placeholder="Packing Room Zebra" /></div>
             <div class="field"><label for="cp-host">IP Address (optional)</label><input id="cp-host" type="text" placeholder="192.168.1.50" /></div>
             <div class="field"><label for="cp-lang">Language</label>
               <select id="cp-lang">
@@ -1290,8 +1439,10 @@ export function openPrinterManagerDialog() {
         </div>
 
         <div style="display:flex;flex-direction:column;gap:6px;">
-          <div class="insp-sec-title">Available Printers (${printers.length})</div>
-          ${printers.map((p) => `
+          <div class="insp-sec-title">Configured &amp; Discovered Printers (${realPrinters.length})</div>
+          ${realPrinters.length ? realPrinters.map((p) => {
+            const stClass = p.state === 'error' || p.state === 'offline' ? 'bad' : p.state === 'warning' ? 'warn' : 'good';
+            return `
             <div class="printer-card${p.id === store.activePrinterId ? ' active' : ''}">
               <div>
                 <div style="font-weight:650;font-size:12.5px;">${esc(p.name)}</div>
@@ -1301,41 +1452,166 @@ export function openPrinterManagerDialog() {
                 </div>
               </div>
               <div style="display:flex;gap:6px;align-items:center;">
-                <span class="pill-lang">${esc(p.language.toUpperCase())}</span>
+                <span class="rib-badge ${stClass}" id="pm-st-${esc(p.id)}">● ${esc(p.stateLabel || 'Ready')}</span>
+                <span class="pill-lang">${esc((p.language || 'pdf').toUpperCase())}</span>
+                <button type="button" class="btn btn-sm" data-check-printer="${esc(p.id)}">Status</button>
                 <button type="button" class="btn btn-sm" data-use-printer="${esc(p.id)}">${p.id === store.activePrinterId ? 'Active' : 'Use'}</button>
                 ${p.isCustom ? `<button type="button" class="btn btn-sm btn-danger" data-del-printer="${esc(p.id)}">Remove</button>` : ''}
               </div>
             </div>
-          `).join('')}
+          `;
+          }).join('') : `
+            <div class="wiz-empty" style="margin:4px 0;">
+              No real printers added yet. Click <strong>Search Installed</strong> for USB/CUPS/Windows printers, <strong>Scan LAN</strong> to discover Ethernet/Wi-Fi printers on port 9100, or add an IP address above.
+            </div>
+          `}
         </div>
+
+        <details class="ref-profiles-details">
+          <summary>Driver Reference Profiles (${refProfiles.length} models — manual template only, not installed)</summary>
+          <div class="brand-pills" style="margin:8px 0;">
+            ${ALL_SUPPORTED_BRANDS.map((b) => `<span class="brand-pill">${esc(b)}</span>`).join('')}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:5px;max-height:190px;overflow-y:auto;">
+            ${refProfiles.map((rp, i) => `
+              <div class="printer-card" style="padding:7px 10px;">
+                <div style="font-size:12px;"><strong>${esc(rp.name)}</strong> <span style="color:var(--text-muted);">• ${rp.dpi} DPI • ${(rp.language || '').toUpperCase()}</span></div>
+                <button type="button" class="btn btn-sm" data-add-ref="${i}">Add Profile</button>
+              </div>
+            `).join('')}
+          </div>
+        </details>
       </div>
     `
   });
 
-  dlg.querySelector('#cp-add').addEventListener('click', () => {
+  dlg.querySelector('#pm-wizard')?.addEventListener('click', () => {
+    dlg.close();
+    onOpenWizard?.();
+  });
+
+  dlg.querySelector('#pm-scan-os')?.addEventListener('click', async () => {
+    if (!store.desktop?.listPrinters) {
+      showToast('OS/USB printer discovery runs inside the macOS & Windows Tagmint desktop app.', 'info', 3400);
+      return;
+    }
+    const found = await store.desktop.listPrinters();
+    store.systemPrinters = (found || []).map((p, idx) => {
+      const det = detectProfileFromName(`${p.name} ${p.description || ''}`);
+      return {
+        id: `os-${idx}-${p.osName}`,
+        osName: p.osName,
+        name: p.name,
+        brand: det.brand,
+        language: det.language,
+        dpi: det.dpi,
+        maxWidthMm: det.maxWidthMm,
+        connection: p.connection,
+        state: p.state || 'ready',
+        stateLabel: p.stateLabel || 'Installed',
+        jobCount: p.jobCount || 0,
+        isDefault: Boolean(p.isDefault),
+        isSimulated: false
+      };
+    });
+    store.emit('printer');
+    showToast(`Found ${store.systemPrinters.length} installed printer(s)`, store.systemPrinters.length ? 'good' : 'info');
+    dlg.close();
+    openPrinterManagerDialog({ onOpenWizard });
+  });
+
+  dlg.querySelector('#pm-scan-lan')?.addEventListener('click', async () => {
+    if (!store.desktop?.discoverLanPrinters) {
+      showToast('LAN subnet discovery runs inside the macOS & Windows Tagmint desktop app.', 'info', 3400);
+      return;
+    }
+    const btn = dlg.querySelector('#pm-scan-lan');
+    btn.disabled = true;
+    btn.textContent = 'Scanning LAN…';
+    try {
+      const res = await store.desktop.discoverLanPrinters(null);
+      store.lanPrinters = (res?.printers || []).map((p) => ({
+        id: `lan-${p.host}-${p.port}`,
+        name: p.name,
+        brand: p.brand,
+        host: p.host,
+        port: p.port,
+        language: p.language,
+        dpi: p.dpi,
+        maxWidthMm: 108,
+        connection: p.connection,
+        state: p.state || 'ready',
+        stateLabel: p.stateLabel || 'Online',
+        latencyMs: p.latencyMs,
+        isSimulated: false
+      }));
+      store.emit('printer');
+      showToast(
+        store.lanPrinters.length ? `Found ${store.lanPrinters.length} LAN printer(s)` : 'No TCP:9100 printers found on local network',
+        store.lanPrinters.length ? 'good' : 'info'
+      );
+      dlg.close();
+      openPrinterManagerDialog({ onOpenWizard });
+    } catch (err) {
+      showToast(`LAN scan failed: ${err.message}`, 'bad');
+      btn.disabled = false;
+      btn.textContent = 'Scan LAN (9100)';
+    }
+  });
+
+  dlg.querySelector('#cp-add').addEventListener('click', async () => {
     const name = dlg.querySelector('#cp-name').value.trim();
     const host = dlg.querySelector('#cp-host').value.trim();
     const lang = dlg.querySelector('#cp-lang').value;
     const dpi = Number(dlg.querySelector('#cp-dpi').value);
-    if (!name) {
-      showToast('Enter a printer name', 'warn');
+    if (!name && !host) {
+      showToast('Enter a printer name or IP address', 'warn');
       return;
     }
+    let state = 'ready';
+    let stateLabel = 'Custom';
+    if (host && store.desktop?.probeIpPrinter) {
+      const probe = await store.desktop.probeIpPrinter({ host, port: 9100, language: lang });
+      state = probe.state;
+      stateLabel = probe.stateLabel;
+    }
     store.addCustomPrinter({
-      name,
-      brand: 'Custom',
+      name: name || `LAN Printer (${host})`,
+      brand: host ? 'Network LAN' : 'Custom',
       host: host || null,
       port: 9100,
       language: lang,
       dpi,
       maxWidthMm: 108,
       connection: host ? `LAN ${host}:9100` : 'Custom / Raw Export',
+      state,
+      stateLabel,
       darkness: 16,
       speed: 4
     });
-    showToast(`Added printer "${name}"`, 'good');
+    showToast(`Added printer "${name || host}"`, 'good');
     dlg.close();
-    openPrinterManagerDialog();
+    openPrinterManagerDialog({ onOpenWizard });
+  });
+
+  dlg.querySelectorAll('[data-check-printer]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const p = realPrinters.find((x) => x.id === btn.dataset.checkPrinter);
+      if (!p) return;
+      btn.disabled = true;
+      btn.textContent = '…';
+      const st = await store.checkLivePrinterStatus(p);
+      p.state = st.state;
+      p.stateLabel = st.stateLabel;
+      const badge = dlg.querySelector(`#pm-st-${CSS.escape(p.id)}`);
+      if (badge) {
+        badge.className = `rib-badge ${st.state === 'error' || st.state === 'offline' ? 'bad' : st.state === 'warning' ? 'warn' : 'good'}`;
+        badge.textContent = `● ${st.stateLabel}`;
+      }
+      showToast(`${p.name}: ${st.stateLabel}`, st.canPrint ? 'good' : st.state === 'warning' ? 'warn' : 'bad');
+      btn.disabled = false;
+      btn.textContent = 'Status';
+    });
   });
 
   dlg.querySelectorAll('[data-use-printer]').forEach((btn) => {
@@ -1350,7 +1626,18 @@ export function openPrinterManagerDialog() {
     btn.addEventListener('click', () => {
       store.removeCustomPrinter(btn.dataset.delPrinter);
       dlg.close();
-      openPrinterManagerDialog();
+      openPrinterManagerDialog({ onOpenWizard });
+    });
+  });
+
+  dlg.querySelectorAll('[data-add-ref]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rp = refProfiles[Number(btn.dataset.addRef)];
+      if (!rp) return;
+      store.addCustomPrinter({ ...rp, isSimulated: false, state: 'warning', stateLabel: 'Manual Profile' });
+      showToast(`Added manual profile "${rp.name}"`, 'good');
+      dlg.close();
+      openPrinterManagerDialog({ onOpenWizard });
     });
   });
 }
@@ -1585,7 +1872,7 @@ export async function openMemoryManagerDialog({ onImportTmint } = {}) {
           <div style="font-size:12px;color:var(--text-secondary);">
             ${store.isElectron
               ? '<strong>Native Disk Store + IndexedDB + Hot LRU Cache</strong> — atomic .tmp writes with automatic .bak recovery in OS AppData.'
-              : '<strong>IndexedDB (`tagmint-memory-v1`) + Hot LRU Cache</strong> — persistent multi-hundred-MB browser storage with fast-boot hydration.'}
+              : '<strong>IndexedDB (`tagmint-memory-v2`) + Hot LRU Cache</strong> — persistent multi-hundred-MB browser storage with fast-boot hydration.'}
           </div>
           <div style="font-size:11px;color:var(--text-muted);" class="status-mono">
             Cache: ${stats.cache.barcodes} barcodes • ${stats.cache.images} images • ${store.printLogs.length} print logs
@@ -1674,9 +1961,9 @@ export function openAboutDialog() {
     className: 'dialog-narrow',
     bodyHtml: `
       <div class="dlg-body" style="align-items:center;text-align:center;gap:14px;padding:28px 24px;">
-        <img src="./tagmint-wordmark.png" alt="Tagmint — Barcode Label Print" class="brand-wordmark-lg" style="height:68px;" />
-        <div style="font-size:13px;color:var(--text-secondary);max-width:440px;">
-          Version <strong>1.0.0</strong> • Cross-platform precision barcode label studio for <strong>macOS</strong> and <strong>Windows</strong> with native ZPL II, TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, exact-mm PDF, portable <code>.tmint</code> bundles, and persistent app memory.
+        <img src="./tagmint-wordmark.png" alt="Tagmint — Barcode Label Print" class="brand-wordmark-lg" />
+        <div style="font-size:13px;color:var(--text-secondary);max-width:450px;">
+          Version <strong>1.1.0</strong> • Cross-platform precision barcode label studio for <strong>macOS</strong> and <strong>Windows</strong> with USB/LAN printer discovery, real-time status analysis before printing, native ZPL II / TSPL2 / EPL2 / EZPL / ESC/POS / SBPL / DPL / CPCL engines, exact-mm PDF, portable <code>.tmint</code> bundles, and persistent app memory.
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
           <img src="./tmint-badge.svg" alt=".tmint format" style="height:30px;" />
