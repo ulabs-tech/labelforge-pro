@@ -2603,3 +2603,7 @@ html[data-platform="darwin"] .wizard-topbar {
   color: var(--text-secondary);
 }
 
+.field[hidden] {
+  display: none;
+}
+

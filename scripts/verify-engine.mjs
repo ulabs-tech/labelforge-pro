@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mmToDotsInt, snapBarcodeModuleMm } from '../src/engine/units.js';
 import { generateBarcodeSVG } from '../src/engine/barcodeEngine.js';
 import { packBitsToBytes, binarizeImageData } from '../src/engine/dither.js';
-import { compilePrinterStream } from '../src/engine/commandGenerators.js';
+import { compilePrinterStream, decodeZplAcs, mapDarknessForMode, createMonochromeBmp, buildResetCommand } from '../src/engine/commandGenerators.js';
 import { parseDelimitedText, resolveElementValue } from '../src/engine/variableResolver.js';
 import { analyzePrintQuality, buildAutoOptimizePatch } from '../src/engine/qualityDoctor.js';
 import { exportTmintPackage, importTmintPackage, TMINT_MAGIC } from '../src/engine/tmintFormat.js';
@@ -54,17 +54,74 @@ const tsplPack = packBitsToBytes(bits, w, h, true);
 assert.equal(tsplPack.bytes[0], 0x7f);
 console.log('✓ Dithering binarization & MSB bit-packing polarity passed');
 
-// 5. All 8 Native Printer Command Generators
+// 5. All 8 Native Printer Command Generators (v2 Protocol Correctness & Lossless Proofs)
 const mockRow = { bits, width: w, height: h, copies: 1, webWidthMm: 103 };
 for (const lang of ['zpl', 'tspl', 'epl', 'ezpl', 'escpos', 'sbpl', 'dpl', 'cpcl']) {
-  const pkg = compilePrinterStream(lang, [mockRow], { dpi: 203, webWidthMm: 103, labelHeightMm: 25, gapMm: 2.5, darkness: 18, speed: 4 });
+  const pkg = compilePrinterStream(lang, [mockRow], { dpi: 203, webWidthMm: 103, labelHeightMm: 25, gapMm: 2.5, darkness: 18, speed: 3 });
   assert.ok(pkg.bytes.length > 20, `${lang} output unexpectedly short`);
+  assert.ok(!new TextDecoder('latin1').decode(pkg.bytes).includes('...'), `${lang} wire bytes must NEVER contain truncated '...' placeholders`);
+  if (lang !== 'escpos') {
+    assert.ok(!pkg.text.includes('...'), `${lang} output must NEVER contain truncated '...' placeholders`);
+  }
 }
-const zpl = compilePrinterStream('zpl', [mockRow], { dpi: 203, darkness: 18, speed: 4, mediaType: 'transfer', sensorType: 'gap' });
-assert.ok(zpl.text.startsWith('^XA') && zpl.text.includes('^GFA') && zpl.text.trim().endsWith('^XZ'));
-const tspl = compilePrinterStream('tspl', [mockRow], { webWidthMm: 103, labelHeightMm: 25, gapMm: 2.5 });
-assert.ok(tspl.text.includes('SIZE 103.0 mm,25.0 mm') && tspl.text.includes('BITMAP 0,0,2,8,0,'));
-console.log('✓ All 8 native printer engines (ZPL II, TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL) passed');
+
+// 5a. ZPL II: ~SD absolute darkness before ^XA + single-line ^GFA + lossless ACS round-trip!
+const testW = 400, testH = 12; // 50 bytes/row (tests runs > 20, all-0, all-F, ':', trailing ',')
+const testBits = new Uint8Array(testW * testH);
+for (let x = 0; x < testW; x++) testBits[1 * testW + x] = 1; // row 1: all black (!)
+for (let x = 0; x < 160; x++) testBits[2 * testW + x] = 1; // row 2: black then trailing zeros (,)
+testBits.set(testBits.subarray(2 * testW, 3 * testW), 3 * testW); // row 3: identical to row 2 (:)
+testBits[4 * testW] = 1; testBits[4 * testW + 5] = 1; testBits[4 * testW + 399] = 1; // row 4: sparse edges
+for (let x = 10; x < 390; x++) testBits[5 * testW + x] = 1; // row 5: long inner black run
+const zplRow = { bits: testBits, width: testW, height: testH, copies: 2, webWidthMm: 50 };
+const zplPacked = packBitsToBytes(testBits, testW, testH, false);
+const zpl = compilePrinterStream('zpl', [zplRow], { dpi: 203, darkness: 5, speed: 3, mediaType: 'transfer', sensorType: 'gap' });
+assert.ok(zpl.text.startsWith('~SD05\r\n^XA'), 'ZPL must emit absolute ~SD before ^XA (never negative ^MD!)');
+assert.ok(!zpl.text.includes('^MD-'), 'ZPL must never emit negative ^MD');
+const gfaMatch = /\^GFA,(\d+),(\d+),(\d+),([^\^]+)\^FS/.exec(zpl.text);
+assert.ok(gfaMatch, 'ZPL ^GFA payload missing or split by stray delimiters');
+assert.ok(!gfaMatch[4].includes('\n') && !gfaMatch[4].includes('\r'), 'ZPL ^GFA must be single-line without embedded CRLF');
+assert.ok(gfaMatch[4].includes(':'), 'ZPL ACS should compress identical rows using ":"');
+const decodedAcs = decodeZplAcs(gfaMatch[4], Number(gfaMatch[3]), testH);
+assert.deepEqual(decodedAcs, zplPacked.bytes, 'ZPL ACS round-trip decode must match raw packed bitmap bit-for-bit!');
+const zplRaw = compilePrinterStream('zpl', [zplRow], { dpi: 203, darkness: 16, zplEncoding: 'raw' });
+assert.ok(zplRaw.text.includes(Array.from(zplPacked.bytes).map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join('')), 'ZPL raw hex mode mismatch');
+
+// 5b. TSPL2: Header ONCE per job + mapped 1..15 DENSITY + dynamic postPrint command
+assert.equal(mapDarknessForMode(16, 'tspl').value, 8, 'Darkness 16/30 must map to TSPL DENSITY 8/15 (not max burn 15!)');
+const tsplMulti = compilePrinterStream('tspl', [mockRow, mockRow], { webWidthMm: 103, labelHeightMm: 25, gapMm: 2.5, darkness: 16, speed: 3, postPrint: 'cut' });
+assert.equal((tsplMulti.text.match(/SIZE /g) || []).length, 1, 'TSPL header SIZE must emit ONCE per job, never repeated per row');
+assert.ok(tsplMulti.text.includes('SIZE 103 mm,25 mm') && tsplMulti.text.includes('DENSITY 8') && tsplMulti.text.includes('SET CUTTER ON'));
+assert.equal((tsplMulti.text.match(/BITMAP 0,0,2,8,0,/g) || []).length, 2, 'TSPL must emit one BITMAP per row');
+
+// 5c. Godex EZPL & Honeywell DPL: Genuine 1-bit BMP header ('BM' = 0x42 0x4D) & no truncation
+const bmp = createMonochromeBmp(bits, w, h);
+assert.equal(bmp[0], 0x42); assert.equal(bmp[1], 0x4d);
+const ezpl = compilePrinterStream('ezpl', [mockRow], { webWidthMm: 103, labelHeightMm: 25, gapMm: 2.5, darkness: 16 });
+assert.ok(ezpl.text.includes('~MDELG,TMINTLBL') && ezpl.text.includes(`~Eb,TMINTLBL,${bmp.length}`) && ezpl.text.includes('Y0,0,TMINTLBL'));
+const dpl = compilePrinterStream('dpl', [mockRow], { darkness: 16 });
+assert.ok(dpl.text.includes('<STX>IGBTMINTLBL<CR>') && dpl.text.includes('1Y1100000000000TMINTLBL'));
+
+// 5d. Sato SBPL: Full untruncated <ESC>GH hex
+const sbpl = compilePrinterStream('sbpl', [mockRow], { darkness: 16, speed: 3 });
+assert.ok(sbpl.text.includes('<ESC>GH002008') && sbpl.text.includes('8000'), 'SBPL must emit full hex without truncation');
+
+// 5e. ESC/POS: Single ESC @ init + 256-dot band chunking
+const tallH = 300;
+const tallBits = new Uint8Array(16 * tallH);
+const escpos = compilePrinterStream('escpos', [{ bits: tallBits, width: 16, height: tallH, copies: 2 }], { postPrint: 'cut' });
+let escInitCount = 0, gsV0Count = 0;
+for (let i = 0; i < escpos.bytes.length - 3; i++) {
+  if (escpos.bytes[i] === 0x1b && escpos.bytes[i + 1] === 0x40) escInitCount++;
+  if (escpos.bytes[i] === 0x1d && escpos.bytes[i + 1] === 0x76 && escpos.bytes[i + 2] === 0x30) gsV0Count++;
+}
+assert.equal(escInitCount, 1, 'ESC/POS must emit ESC @ once at job start');
+assert.equal(gsV0Count, 4, '300-dot tall label x 2 copies must chunk into 4 GS v 0 bands (<=256 dots each)');
+
+// 5f. Safe Reset/Unhang commands
+assert.ok(new TextDecoder().decode(buildResetCommand('zpl')).includes('~JA'));
+assert.ok(new TextDecoder().decode(buildResetCommand('tspl')).includes('CLS'));
+console.log('✓ All 8 native printer engines v2 (ZPL ACS bit-exact, ~SD, TSPL2 header-once/density, BMP EZPL/DPL, full SBPL, band-chunked ESC/POS) passed');
 
 // 6. Quality Doctor Diagnosis & Auto-Optimize
 const pbmc = createDefaultPBMC();

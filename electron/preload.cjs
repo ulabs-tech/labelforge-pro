@@ -7,6 +7,7 @@ const bridge = {
   getPrinterStatus: (payload) => ipcRenderer.invoke('printers:getStatus', payload),
   probeIpPrinter: (payload) => ipcRenderer.invoke('printers:probeIp', payload),
   sendRawPrint: (payload) => ipcRenderer.invoke('printers:sendRaw', payload),
+  resetPrinterBuffer: (payload) => ipcRenderer.invoke('printers:resetBuffer', payload),
   testTcpPrinter: (host, port = 9100) => ipcRenderer.invoke('printers:testTcp', { host, port }),
   saveTmintFile: (content, defaultName) => ipcRenderer.invoke('file:saveTmint', { content, defaultName }),
   openTmintFile: () => ipcRenderer.invoke('file:openTmint'),

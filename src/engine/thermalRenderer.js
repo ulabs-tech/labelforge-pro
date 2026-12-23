@@ -132,6 +132,7 @@ export async function renderLabelCanvas(template, options = {}) {
   // Only print elements that intersect the printable label area
   const printable = (template.elements || []).filter((el) => {
     if (el.hidden) return false;
+    if (options.layerFilter && !options.layerFilter(el)) return false;
     return (
       el.x < template.width &&
       el.y < template.height &&
@@ -139,6 +140,15 @@ export async function renderLabelCanvas(template, options = {}) {
       el.y + el.h > 0
     );
   });
+
+  if (options.waitFonts !== false && typeof document !== 'undefined' && document.fonts?.ready) {
+    try { await document.fonts.ready; } catch { /* ignore */ }
+  }
+
+  // Transparent background when compositing an overlay layer
+  if (options.transparentBg) {
+    ctx.clearRect(0, 0, wDots, hDots);
+  }
 
   for (const el of printable) {
     const x = Math.round(el.x * dpmm);
@@ -176,13 +186,13 @@ export async function renderLabelCanvas(template, options = {}) {
       const innerH = Math.max(4, h - padPx * 2);
       const weight = el.bold ? 700 : 500;
       const italic = el.italic ? 'italic ' : '';
-      const family = el.fontFamily || 'Inter, Arial, Helvetica, sans-serif';
-      let fontPx = Math.max(6, (Number(el.fontSize || 7) * dpi) / 72);
+      const family = el.fontFamily || 'Arial, Helvetica, sans-serif';
+      let fontPx = Math.max(7, Math.round((Number(el.fontSize || 7) * dpi) / 72));
 
       // Optional auto-fit text to box width
       if (el.autoFit && value.length > 0) {
-        let testPx = Math.min(fontPx * 1.4, innerH * 0.92);
-        while (testPx > 6) {
+        let testPx = Math.min(Math.round(fontPx * 1.4), Math.round(innerH * 0.92));
+        while (testPx > 7) {
           ctx.font = `${italic}${weight} ${testPx}px ${family}`;
           const lines = wrapTextLines(ctx, value, innerW, el.wordWrap !== false);
           const lh = testPx * Number(el.lineHeight || 1.12);
@@ -191,7 +201,7 @@ export async function renderLabelCanvas(template, options = {}) {
             fontPx = testPx;
             break;
           }
-          testPx -= 0.75;
+          testPx -= 1;
         }
       }
 
@@ -214,7 +224,7 @@ export async function renderLabelCanvas(template, options = {}) {
         const lineY = Math.round(startY + idx * lineHeightPx);
         let lineX = padPx;
         ctx.textAlign = align;
-        if (align === 'center') lineX = w / 2;
+        if (align === 'center') lineX = Math.round(w / 2);
         else if (align === 'right') lineX = w - padPx;
 
         if ('letterSpacing' in ctx) ctx.letterSpacing = `${letterSp}px`;
@@ -285,7 +295,7 @@ export async function renderLabelCanvas(template, options = {}) {
         }
         const imgData = tctx.getImageData(0, 0, w, h);
         const bits = binarizeImageData(imgData, {
-          mode: el.ditherMode || 'atkinson',
+          mode: options.imageDitherMode || el.ditherMode || 'atkinson',
           threshold: el.threshold ?? 150,
           brightness: el.brightness ?? 0,
           contrast: el.contrast ?? 12,
@@ -364,26 +374,28 @@ export async function renderLabelCanvas(template, options = {}) {
       ctx.strokeStyle = el.strokeColor || '#000000';
       ctx.lineWidth = lw;
       ctx.strokeRect(lw / 2, lw / 2, w - lw, h - lw);
-      const fontPx = Math.max(6, (Number(el.fontSize || 6) * dpi) / 72);
-      ctx.font = `600 ${fontPx}px ${el.fontFamily || 'Inter, Arial, sans-serif'}`;
+      const fontPx = Math.max(7, Math.round((Number(el.fontSize || 6) * dpi) / 72));
+      ctx.font = `600 ${fontPx}px ${el.fontFamily || 'Arial, Helvetica, sans-serif'}`;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'center';
 
       for (let r = 0; r < nRows; r++) {
         for (let c = 0; c < nCols; c++) {
-          const cx = c * cellW;
-          const cy = r * cellH;
+          const cx = Math.round(c * cellW);
+          const cy = Math.round(r * cellH);
+          const cw = Math.round((c + 1) * cellW) - cx;
+          const ch = Math.round((r + 1) * cellH) - cy;
           if (r === 0 && el.headerInvert) {
             ctx.fillStyle = '#000000';
-            ctx.fillRect(cx, cy, cellW, cellH);
+            ctx.fillRect(cx, cy, cw, ch);
             ctx.fillStyle = '#ffffff';
           } else {
             ctx.fillStyle = '#000000';
           }
-          ctx.strokeRect(cx, cy, cellW, cellH);
+          ctx.strokeRect(cx, cy, cw, ch);
           const rawVal = String(rows[r][c] ?? '');
           const cellText = resolveElementValue({ data: rawVal }, { row, serialIndex });
-          ctx.fillText(cellText, Math.round(cx + cellW / 2), Math.round(cy + cellH / 2), cellW - 4);
+          ctx.fillText(cellText, Math.round(cx + cw / 2), Math.round(cy + ch / 2), Math.max(4, cw - 4));
         }
       }
     }
@@ -408,8 +420,55 @@ export async function renderLabelCanvas(template, options = {}) {
 }
 
 /**
- * Render an entire multi-column thermal row (e.g. 2-up across a roll) as a single print-width canvas.
- * Returns { canvas, bits, width, height }.
+ * Composite an opaque 1-bit layer onto the target row bit buffer at (dx, dy).
+ */
+function blitBits(dstBits, dstW, dstH, srcBits, srcW, srcH, dx, dy, opaqueWhite = false) {
+  for (let y = 0; y < srcH; y++) {
+    const ty = dy + y;
+    if (ty < 0 || ty >= dstH) continue;
+    const dstRow = ty * dstW;
+    const srcRow = y * srcW;
+    for (let x = 0; x < srcW; x++) {
+      const tx = dx + x;
+      if (tx < 0 || tx >= dstW) continue;
+      const v = srcBits[srcRow + x];
+      if (v === 1) dstBits[dstRow + tx] = 1;
+      else if (opaqueWhite) dstBits[dstRow + tx] = 0;
+    }
+  }
+}
+
+/**
+ * Composite ONLY non-transparent pixels from an overlay layer canvas (barcodes/images)
+ * using pure hard 1-bit threshold (128) — ZERO dithering, ZERO dilation!
+ */
+function blitCrispOverlay(dstBits, dstW, dstH, overlayCanvas, dx, dy) {
+  const sw = overlayCanvas.width;
+  const sh = overlayCanvas.height;
+  const data = overlayCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, sw, sh).data;
+  for (let y = 0; y < sh; y++) {
+    const ty = dy + y;
+    if (ty < 0 || ty >= dstH) continue;
+    const dstRow = ty * dstW;
+    const srcRow = y * sw * 4;
+    for (let x = 0; x < sw; x++) {
+      const tx = dx + x;
+      if (tx < 0 || tx >= dstW) continue;
+      const p = srcRow + x * 4;
+      const alpha = data[p + 3];
+      if (alpha < 128) continue; // transparent background leaves lower layers intact
+      const lum = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+      dstBits[dstRow + tx] = lum < 128 ? 1 : 0;
+    }
+  }
+}
+
+/**
+ * Tagmint Precision Thermal Engine v2:
+ * Renders multi-column thermal rows using per-layer 1-bit compositing:
+ *   1. Text / Date / Shapes / Lines / Symbols / Tables -> Adaptive Crisp Threshold (+ optional strokeBoost)
+ *   2. Photos / Images -> Dithered ONCE via element/setting ditherMode (never re-dithered!)
+ *   3. 1D / 2D Barcodes -> Pure 1:1 integer dots, hard threshold 128, ZERO error diffusion, ZERO dilation!
  */
 export async function renderThermalRowCanvas(template, items, settings = {}) {
   const dpi = Number(settings.dpi || template.dpi || 203);
@@ -424,47 +483,86 @@ export async function renderThermalRowCanvas(template, items, settings = {}) {
   const webDotsW = Math.max(32, mmToDotsInt(webWidthMm, dpi));
   const webDotsH = Math.max(32, mmToDotsInt(labelH, dpi));
 
-  const rowCanvas = document.createElement('canvas');
-  rowCanvas.width = webDotsW;
-  rowCanvas.height = webDotsH;
-  const rctx = rowCanvas.getContext('2d', { willReadFrequently: true });
-  rctx.fillStyle = '#ffffff';
-  rctx.fillRect(0, 0, webDotsW, webDotsH);
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    try { await document.fonts.ready; } catch { /* ignore */ }
+  }
+
+  // Master 1-bit thermal dot matrix (0 = white, 1 = heated black dot)
+  const finalBits = new Uint8Array(webDotsW * webDotsH);
+
+  // On 203 DPI heads, slightly higher threshold prevents hairline text stems from breaking up / hazing
+  const userThresh = Number(settings.threshold ?? 168);
+  const textThreshold = dpi <= 203 ? Math.max(userThresh, 174) : userThresh;
+  const strokeBoost = Math.max(0, Math.min(2, Number(settings.strokeBoost ?? 0)));
+  const imageDither = settings.ditherMode && settings.ditherMode !== 'threshold' ? settings.ditherMode : null;
 
   for (let c = 0; c < cols; c++) {
     const slot = items[c];
     if (!slot || slot.skip) continue;
-    const single = await renderLabelCanvas(
-      { ...template, width: labelW, height: labelH },
-      {
-        dpi,
-        row: slot.row || null,
-        serialIndex: slot.serialIndex ?? 0,
-        monochrome: false,
-        mirror: Boolean(template.mirror),
-        rotate180: Boolean(settings.rotate180)
-      }
-    );
     const dx = Math.round(mmToDots(c * (labelW + colGapMm) + xOffMm, dpi));
     const dy = Math.round(mmToDots(yOffMm, dpi));
-    rctx.imageSmoothingEnabled = false;
-    rctx.drawImage(single, dx, dy);
+    const baseTpl = { ...template, width: labelW, height: labelH };
+    const shared = {
+      dpi,
+      row: slot.row || null,
+      serialIndex: slot.serialIndex ?? 0,
+      monochrome: false,
+      mirror: Boolean(template.mirror),
+      rotate180: Boolean(settings.rotate180),
+      waitFonts: false
+    };
+
+    // Pass 1: Crisp Text, Lines, Shapes, Tables, Symbols (adaptive threshold, NO error diffusion!)
+    const textCanvas = await renderLabelCanvas(baseTpl, {
+      ...shared,
+      layerFilter: (el) => el.type !== 'barcode' && el.type !== 'qrcode' && el.type !== 'image'
+    });
+    const textData = textCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, textCanvas.width, textCanvas.height);
+    const textBits = binarizeImageData(textData, {
+      mode: 'threshold',
+      threshold: textThreshold,
+      invert: false,
+      strokeBoost
+    });
+    blitBits(finalBits, webDotsW, webDotsH, textBits, textCanvas.width, textCanvas.height, dx, dy, false);
+
+    // Pass 2: Images (dithered exactly ONCE, transparent elsewhere, NO stroke dilation!)
+    const hasImages = (template.elements || []).some((el) => !el.hidden && el.type === 'image');
+    if (hasImages) {
+      const imgCanvas = await renderLabelCanvas(baseTpl, {
+        ...shared,
+        transparentBg: true,
+        imageDitherMode: imageDither || undefined,
+        layerFilter: (el) => el.type === 'image'
+      });
+      blitCrispOverlay(finalBits, webDotsW, webDotsH, imgCanvas, dx, dy);
+    }
+
+    // Pass 3: 1D & 2D Barcodes (pure 1:1 integer dots, ZERO dithering, ZERO dilation!)
+    const hasBarcodes = (template.elements || []).some((el) => !el.hidden && (el.type === 'barcode' || el.type === 'qrcode'));
+    if (hasBarcodes) {
+      const bcCanvas = await renderLabelCanvas(baseTpl, {
+        ...shared,
+        transparentBg: true,
+        layerFilter: (el) => el.type === 'barcode' || el.type === 'qrcode'
+      });
+      blitCrispOverlay(finalBits, webDotsW, webDotsH, bcCanvas, dx, dy);
+    }
   }
 
-  const rawData = rctx.getImageData(0, 0, webDotsW, webDotsH);
-  const bits = binarizeImageData(rawData, {
-    mode: settings.ditherMode || 'threshold',
-    threshold: Number(settings.threshold ?? 168),
-    invert: Boolean(template.invert),
-    strokeBoost: Number(settings.strokeBoost ?? 0)
-  });
+  if (template.invert) {
+    for (let i = 0; i < finalBits.length; i++) finalBits[i] = finalBits[i] ? 0 : 1;
+  }
 
-  // Write crisp 1-bit dots back so exports/PNG/preview are identical to thermal output
-  rctx.putImageData(bitsToImageData(bits, webDotsW, webDotsH, { inkColor: [0, 0, 0], paperColor: [255, 255, 255] }), 0, 0);
+  const rowCanvas = document.createElement('canvas');
+  rowCanvas.width = webDotsW;
+  rowCanvas.height = webDotsH;
+  const rctx = rowCanvas.getContext('2d', { willReadFrequently: true });
+  rctx.putImageData(bitsToImageData(finalBits, webDotsW, webDotsH, { inkColor: [0, 0, 0], paperColor: [255, 255, 255] }), 0, 0);
 
   return {
     canvas: rowCanvas,
-    bits,
+    bits: finalBits,
     width: webDotsW,
     height: webDotsH,
     webWidthMm,

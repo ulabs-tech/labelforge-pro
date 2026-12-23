@@ -17,7 +17,7 @@ import { SIZE_PRESETS, SAMPLE_BATCH_DATA, TEMPLATE_GALLERY } from '../data/prese
 import { PRINT_MODES, DPI_OPTIONS, ALL_SUPPORTED_BRANDS, detectProfileFromName, getPrintModeMeta } from '../engine/printerProfiles.js';
 import { DITHER_MODES } from '../engine/dither.js';
 import { renderThermalRowCanvas, renderLabelCanvas, renderCalibrationCanvas } from '../engine/thermalRenderer.js';
-import { compilePrinterStream, generateExactPDF, downloadBlob } from '../engine/commandGenerators.js';
+import { compilePrinterStream, generateExactPDF, downloadBlob, mapDarknessForMode } from '../engine/commandGenerators.js';
 import { analyzePrintQuality, buildAutoOptimizePatch } from '../engine/qualityDoctor.js';
 import { parseDelimitedText } from '../engine/variableResolver.js';
 import { exportTmintPackage, saveTmintFile } from '../engine/tmintFormat.js';
@@ -401,6 +401,7 @@ export function openPrintPreviewDialog() {
     ditherMode: ps.ditherMode || 'threshold',
     threshold: Number(ps.threshold ?? 168),
     strokeBoost: Number(ps.strokeBoost ?? 0),
+    zplEncoding: ps.zplEncoding || 'acs',
     rotate180: Boolean(ps.rotate180),
     callSystemPrint: Boolean(ps.callSystemPrint),
     skipSlots: Number(ps.skipSlots || 0),
@@ -408,6 +409,7 @@ export function openPrintPreviewDialog() {
     batchFrom: Number(ps.batchFrom || 1),
     batchTo: Number(ps.batchTo || Math.max(1, store.dataset.rows.length))
   };
+  let isSendingPrint = false;
 
   const dlg = createModal({
     id: 'dlg-print',
@@ -438,7 +440,10 @@ export function openPrintPreviewDialog() {
                 <span class="printer-dot warn" id="prn-status-dot"></span>
                 <span id="prn-status-label">Checking real-time status…</span>
               </span>
-              <button type="button" class="btn btn-sm" id="prn-check-status" style="padding:2px 8px;font-size:10.5px;">Re-check</button>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-sm" id="prn-reset-buf" title="Cancel stuck jobs and reset printer buffer" style="padding:2px 7px;font-size:10.5px;">Reset</button>
+                <button type="button" class="btn btn-sm" id="prn-check-status" style="padding:2px 8px;font-size:10.5px;">Re-check</button>
+              </div>
             </div>
             <div class="live-status-detail" id="prn-status-detail">Analyzing printer connectivity, media, printhead, and queue…</div>
             <div class="status-chips" id="prn-status-chips"></div>
@@ -483,11 +488,18 @@ export function openPrintPreviewDialog() {
                   </div>
                 </div>
                 <div class="field">
-                  <label for="prn-mode">Print Mode (Crispness Engine)</label>
+                  <label for="prn-mode">Print Mode (Engine v2)</label>
                   <select id="prn-mode">
                     ${PRINT_MODES.map((m) => `<option value="${m.id}" ${localCfg.printMode === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
                   </select>
                   <span id="prn-mode-desc" style="font-size:10.5px;color:var(--text-muted);"></span>
+                </div>
+                <div class="field" id="prn-zpl-enc-wrap" ${localCfg.printMode === 'zpl' ? '' : 'hidden'}>
+                  <label for="prn-zpl-enc">ZPL II Graphic Encoding</label>
+                  <select id="prn-zpl-enc">
+                    <option value="acs" ${localCfg.zplEncoding !== 'raw' ? 'selected' : ''}>Verified ACS RLE (60–90% smaller, fastest)</option>
+                    <option value="raw" ${localCfg.zplEncoding === 'raw' ? 'selected' : ''}>Raw Hex (Max compatibility for clone printers)</option>
+                  </select>
                 </div>
                 <div class="field-grid-2">
                   <div class="field"><label for="prn-dark">Darkness: <strong id="lbl-dark">${localCfg.darkness}</strong></label><input id="prn-dark" type="range" min="1" max="30" value="${localCfg.darkness}" /></div>
@@ -510,23 +522,24 @@ export function openPrintPreviewDialog() {
                   </div>
                 </div>
                 <div class="field-grid-2">
-                  <div class="field"><label for="prn-dither">Text / Dither</label>
+                  <div class="field"><label for="prn-dither">Photo Dither</label>
                     <select id="prn-dither">
                       ${DITHER_MODES.map((m) => `<option value="${m.id}" ${localCfg.ditherMode === m.id ? 'selected' : ''}>${esc(m.name.replace(/\s*\(.*\)\s*$/, ''))}</option>`).join('')}
                     </select>
                   </div>
-                  <div class="field"><label for="prn-thresh">Threshold: <strong id="lbl-pth">${localCfg.threshold}</strong></label><input id="prn-thresh" type="range" min="80" max="220" value="${localCfg.threshold}" /></div>
+                  <div class="field"><label for="prn-thresh">Text Threshold: <strong id="lbl-pth">${localCfg.threshold}</strong></label><input id="prn-thresh" type="range" min="110" max="220" value="${localCfg.threshold}" /></div>
                 </div>
                 <div class="field-grid-2">
                   <div class="field"><label for="prn-boost">Text Bold Boost</label>
                     <select id="prn-boost">
                       <option value="0" ${localCfg.strokeBoost === 0 ? 'selected' : ''}>0 (Exact)</option>
-                      <option value="1" ${localCfg.strokeBoost === 1 ? 'selected' : ''}>+1 Dot Crisp</option>
+                      <option value="1" ${localCfg.strokeBoost === 1 ? 'selected' : ''}>+1 Dot (Text Only)</option>
                       <option value="2" ${localCfg.strokeBoost === 2 ? 'selected' : ''}>+2 Dot Heavy</option>
                     </select>
                   </div>
                   <label class="tb-check" style="margin-top:16px;"><input type="checkbox" id="prn-rot180" ${localCfg.rotate180 ? 'checked' : ''} /> Rotate 180°</label>
                 </div>
+                <span style="font-size:10.5px;color:var(--text-muted);">Barcodes always stay crisp 1:1 integer dots (never dithered or dilated).</span>
                 <label class="tb-check"><input type="checkbox" id="prn-sys" ${localCfg.callSystemPrint ? 'checked' : ''} /> Call System Print Dialog</label>
               </div>
             </details>
@@ -667,6 +680,35 @@ export function openPrintPreviewDialog() {
   };
 
   dlg.querySelector('#prn-check-status').addEventListener('click', () => refreshLiveStatus(true));
+  dlg.querySelector('#prn-reset-buf').addEventListener('click', async () => {
+    const printer = store.getActivePrinter();
+    if (printer.isOfflinePlaceholder) {
+      showToast('Select a real USB or LAN printer to reset its buffer', 'info');
+      return;
+    }
+    if (!store.desktop?.resetPrinterBuffer) {
+      showToast('Printer buffer reset runs inside the macOS & Windows Tagmint desktop app.', 'info');
+      return;
+    }
+    const btn = dlg.querySelector('#prn-reset-buf');
+    btn.disabled = true;
+    btn.textContent = 'Resetting…';
+    try {
+      await store.desktop.resetPrinterBuffer({
+        host: printer.host || null,
+        port: printer.port || 9100,
+        printerName: printer.osName || printer.name,
+        language: localCfg.printMode || printer.language || 'zpl'
+      });
+      showToast(`Cleared queue & reset buffer on ${printer.name}`, 'good', 3400);
+      setTimeout(() => refreshLiveStatus(true), 450);
+    } catch (err) {
+      showToast(`Reset failed: ${err.message}`, 'bad', 3800);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Reset';
+    }
+  });
   dlg.querySelector('#prn-alert-recheck').addEventListener('click', async () => {
     const st = await refreshLiveStatus(true);
     if (st?.canPrint) showToast('Printer is now Ready to Print!', 'good');
@@ -676,6 +718,7 @@ export function openPrintPreviewDialog() {
   refreshLiveStatus(true);
   if (store.isElectron) {
     statusTimer = setInterval(() => {
+      if (isSendingPrint) return;
       const p = store.getActivePrinter();
       if (p && !p.isOfflinePlaceholder) refreshLiveStatus(false);
     }, 3000);
@@ -708,13 +751,18 @@ export function openPrintPreviewDialog() {
   const updateMeta = () => {
     const printer = store.getActivePrinter();
     const modeMeta = getPrintModeMeta(localCfg.printMode);
+    const darkInfo = mapDarknessForMode(localCfg.darkness, localCfg.printMode);
     dlg.querySelector('#prn-mode-desc').textContent = modeMeta.desc;
     dlg.querySelector('#prn-mode-pill').textContent = modeMeta.shortName;
+    const zplWrap = dlg.querySelector('#prn-zpl-enc-wrap');
+    if (zplWrap) zplWrap.hidden = localCfg.printMode !== 'zpl';
     dlg.querySelector('#prn-conn-note').textContent = printer.isOfflinePlaceholder
       ? 'Offline Mode — exports exact-mm PDF, PNG, or raw thermal file.'
       : `${printer.connection || 'USB / Driver'}${printer.host ? ` • Real-time TCP:${printer.port || 9100} telemetry` : ' • Real-time OS queue telemetry'}`;
     dlg.querySelector('#prn-meta-size').textContent = `Size: ${localCfg.width} × ${localCfg.height} mm   Columns: ${localCfg.columns}`;
-    dlg.querySelector('#lbl-dark').textContent = localCfg.darkness;
+    dlg.querySelector('#lbl-dark').textContent = darkInfo.max !== 30
+      ? `${darkInfo.value}/${darkInfo.max} (${darkInfo.label})`
+      : `${darkInfo.value}/30 (~SD${String(darkInfo.value).padStart(2, '0')})`;
     dlg.querySelector('#lbl-spd').textContent = `${localCfg.speed} ips`;
     dlg.querySelector('#lbl-pth').textContent = localCfg.threshold;
   };
@@ -824,6 +872,7 @@ export function openPrintPreviewDialog() {
   bindPrn('#prn-cgap', 'colSpacing');
   bindPrn('#prn-dpi', 'dpi');
   bindPrn('#prn-mode', 'printMode', 'str');
+  bindPrn('#prn-zpl-enc', 'zplEncoding', 'str');
   bindPrn('#prn-dark', 'darkness');
   bindPrn('#prn-spd', 'speed');
   bindPrn('#prn-media', 'mediaType', 'str');
@@ -890,7 +939,8 @@ export function openPrintPreviewDialog() {
       mediaType: localCfg.mediaType,
       postPrint: localCfg.postPrint,
       xOffsetMm: localCfg.xOffset,
-      yOffsetMm: localCfg.yOffset
+      yOffsetMm: localCfg.yOffset,
+      zplEncoding: localCfg.zplEncoding
     });
     openCodeViewerDialog(lang.toUpperCase(), pkg, `${doc.name.replace(/\s+/g, '_')}.${pkg.ext}`);
   });
@@ -911,7 +961,7 @@ export function openPrintPreviewDialog() {
   dlg.querySelector('#prn-cal').addEventListener('click', async () => {
     const cal = await renderCalibrationCanvas(doc, localCfg);
     const lang = ['zpl', 'tspl', 'epl', 'ezpl', 'escpos', 'sbpl', 'dpl', 'cpcl'].includes(localCfg.printMode) ? localCfg.printMode : 'zpl';
-    const pkg = compilePrinterStream(lang, [cal], { dpi: localCfg.dpi, webWidthMm: cal.webWidthMm, labelHeightMm: localCfg.height, darkness: localCfg.darkness, speed: localCfg.speed });
+    const pkg = compilePrinterStream(lang, [cal], { dpi: localCfg.dpi, webWidthMm: cal.webWidthMm, labelHeightMm: localCfg.height, darkness: localCfg.darkness, speed: localCfg.speed, postPrint: localCfg.postPrint, zplEncoding: localCfg.zplEncoding });
     downloadBlob(pkg.bytes, `calibration_${localCfg.dpi}dpi.${pkg.ext}`, pkg.mime);
     showToast(`Downloaded ${lang.toUpperCase()} calibration test strip (${localCfg.dpi} DPI)`, 'good');
   });
@@ -973,7 +1023,7 @@ export function openPrintPreviewDialog() {
       return;
     }
 
-    // Native thermal stream (ZPL II / TSPL2 / EPL2 / EZPL / ESC/POS / SBPL / DPL / CPCL)
+    // Native thermal stream v2 (ZPL II / TSPL2 / EPL2 / EZPL / ESC/POS / SBPL / DPL / CPCL)
     const pkg = compilePrinterStream(localCfg.printMode, all, {
       dpi: localCfg.dpi,
       webWidthMm: all[0]?.webWidthMm || localCfg.width,
@@ -985,10 +1035,15 @@ export function openPrintPreviewDialog() {
       mediaType: localCfg.mediaType,
       postPrint: localCfg.postPrint,
       xOffsetMm: localCfg.xOffset,
-      yOffsetMm: localCfg.yOffset
+      yOffsetMm: localCfg.yOffset,
+      zplEncoding: localCfg.zplEncoding
     });
 
     if (store.desktop?.sendRawPrint && (printer.host || printer.osName)) {
+      const origHtml = goBtn.innerHTML;
+      isSendingPrint = true;
+      goBtn.disabled = true;
+      goBtn.textContent = 'Sending safely…';
       try {
         const res = await store.desktop.sendRawPrint({
           host: printer.host,
@@ -1000,7 +1055,11 @@ export function openPrintPreviewDialog() {
         store.recordPrintJob({ templateName: doc.name, printerName: printer.name, mode: localCfg.printMode, dpi: localCfg.dpi, labels: job.totalLabels, bytes: res.bytesSent });
         dlg.close('printed');
       } catch (err) {
-        showToast(`Print failed: ${err.message}`, 'bad', 4000);
+        showToast(`Print failed: ${err.message}`, 'bad', 4500);
+      } finally {
+        isSendingPrint = false;
+        goBtn.disabled = false;
+        goBtn.innerHTML = origHtml;
       }
       return;
     }
@@ -1963,7 +2022,7 @@ export function openAboutDialog() {
       <div class="dlg-body" style="align-items:center;text-align:center;gap:14px;padding:28px 24px;">
         <img src="./tagmint-wordmark.png" alt="Tagmint — Barcode Label Print" class="brand-wordmark-lg" />
         <div style="font-size:13px;color:var(--text-secondary);max-width:450px;">
-          Version <strong>1.1.0</strong> • Cross-platform precision barcode label studio for <strong>macOS</strong> and <strong>Windows</strong> with USB/LAN printer discovery, real-time status analysis before printing, native ZPL II / TSPL2 / EPL2 / EZPL / ESC/POS / SBPL / DPL / CPCL engines, exact-mm PDF, portable <code>.tmint</code> bundles, and persistent app memory.
+          Version <strong>1.2.0</strong> • Cross-platform precision barcode label studio for <strong>macOS</strong> and <strong>Windows</strong> powered by <strong>Precision Thermal Engine v2</strong>: per-layer 1-bit rendering, 1:1 integer-dot barcodes, verified ZPL II ACS &amp; Raw Hex, TSPL2 header-once &amp; hardware density mapping, BMP-based EZPL/DPL, untruncated SBPL, band-chunked ESC/POS, serialized chunked spoolers, and real-time printer status gating.
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
           <img src="./tmint-badge.svg" alt=".tmint format" style="height:30px;" />

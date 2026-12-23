@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import net from 'node:net';
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -614,12 +615,44 @@ async function getOsPrinterStatus(printerName) {
   }
 }
 
-/* ───────────────────── Raw Printing Helpers ───────────────────── */
+/* ───────────────────── Raw Printing Engine v2 (Serialized, Chunked, Hang-Proof) ───────────────────── */
 
-function sendRawTcp({ host, port = 9100, data }) {
+const printerLocks = new Map();
+
+function getPrinterLockKey(payload = {}) {
+  if (payload.host) return `tcp:${payload.host}:${Number(payload.port || 9100)}`;
+  const n = payload.printerName || payload.osName || payload.name || '';
+  return n ? `os:${n}` : 'default';
+}
+
+function isPrinterBusy(key) {
+  return printerLocks.has(key);
+}
+
+async function withPrinterLock(key, fn) {
+  const prev = printerLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((res) => { release = res; });
+  const chain = prev.then(() => current, () => current);
+  printerLocks.set(key, chain);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (printerLocks.get(key) === chain) {
+      printerLocks.delete(key);
+    }
+  }
+}
+
+function sendRawTcp({ host, port = 9100, data, timeoutMs = 25000 }) {
   return new Promise((resolve, reject) => {
     const socket = new net.Socket();
     let settled = false;
+    const buf = Buffer.from(data);
+    const CHUNK = 8192;
+
     const finish = (err, val) => {
       if (settled) return;
       settled = true;
@@ -627,15 +660,34 @@ function sendRawTcp({ host, port = 9100, data }) {
       if (err) reject(err);
       else resolve(val);
     };
-    socket.setTimeout(8000);
+
+    socket.setNoDelay(true);
+    socket.setTimeout(timeoutMs);
     socket.on('error', (err) => finish(err));
     socket.on('timeout', () => finish(new Error(`Connection timed out (${host}:${port})`)));
-    socket.connect(Number(port), host, () => {
-      const buf = Buffer.from(data);
-      socket.write(buf, (err) => {
-        if (err) return finish(err);
+
+    socket.connect(Number(port), host, async () => {
+      try {
+        // Stream in 8 KB chunks respecting backpressure so small printer TCP buffers never overflow/hang
+        for (let off = 0; off < buf.length; off += CHUNK) {
+          if (settled) return;
+          const slice = buf.subarray(off, Math.min(buf.length, off + CHUNK));
+          const ok = socket.write(slice);
+          if (!ok) {
+            await new Promise((res, rej) => {
+              const onDrain = () => { socket.removeListener('error', onErr); res(); };
+              const onErr = (e) => { socket.removeListener('drain', onDrain); rej(e); };
+              socket.once('drain', onDrain);
+              socket.once('error', onErr);
+            });
+          }
+        }
+        // Allow printer print-server firmware to drain final chunk before FIN
+        await new Promise((r) => setTimeout(r, 180));
         socket.end(() => finish(null, { bytesSent: buf.length, target: `${host}:${port}` }));
-      });
+      } catch (err) {
+        finish(err);
+      }
     });
   });
 }
@@ -643,24 +695,26 @@ function sendRawTcp({ host, port = 9100, data }) {
 async function sendRawWindows(printerName, tmpFilePath) {
   const safeName = printerName.replace(/'/g, "''");
   const safePath = tmpFilePath.replace(/'/g, "''");
+  const psScriptPath = path.join(os.tmpdir(), `tagmint-spool-${crypto.randomUUID()}.ps1`);
   const psScript = `
+$ErrorActionPreference = 'Stop'
 $code = @"
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
-public class RawPrinterHelper {
-  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]
-  public class DOCINFOA {
-    [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
-    [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
-    [MarshalAs(UnmanagedType.LPStr)] public string pDataType;
+public class TagmintRawSpooler {
+  [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+  public class DOCINFOW {
+    [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+    [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+    [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
   }
-  [DllImport("winspool.Drv", EntryPoint="OpenPrinterA", SetLastError=true, CharSet=CharSet.Ansi)]
+  [DllImport("winspool.Drv", EntryPoint="OpenPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]
   public static extern bool OpenPrinter(string szPrinter, out IntPtr hPrinter, IntPtr pd);
   [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true)]
   public static extern bool ClosePrinter(IntPtr hPrinter);
-  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterA", SetLastError=true, CharSet=CharSet.Ansi)]
-  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);
+  [DllImport("winspool.Drv", EntryPoint="StartDocPrinterW", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool StartDocPrinter(IntPtr hPrinter, int level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOW di);
   [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true)]
   public static extern bool EndDocPrinter(IntPtr hPrinter);
   [DllImport("winspool.Drv", EntryPoint="StartPagePrinter", SetLastError=true)]
@@ -669,47 +723,116 @@ public class RawPrinterHelper {
   public static extern bool EndPagePrinter(IntPtr hPrinter);
   [DllImport("winspool.Drv", EntryPoint="WritePrinter", SetLastError=true)]
   public static extern bool WritePrinter(IntPtr hPrinter, IntPtr pBytes, int dwCount, out int dwWritten);
+
   public static int SendFile(string printerName, string filePath) {
     byte[] bytes = File.ReadAllBytes(filePath);
-    IntPtr hPrinter;
-    if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) throw new Exception("OpenPrinter failed: " + Marshal.GetLastWin32Error());
-    var di = new DOCINFOA { pDocName = "Tagmint RAW Print", pDataType = "RAW" };
+    IntPtr hPrinter = IntPtr.Zero;
+    if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) {
+      throw new Exception("OpenPrinterW failed (Win32 error " + Marshal.GetLastWin32Error() + ")");
+    }
+    var di = new DOCINFOW { pDocName = "Tagmint Label Job", pDataType = "RAW" };
+    bool docStarted = false;
+    bool pageStarted = false;
+    IntPtr unmanaged = Marshal.AllocCoTaskMem(Math.Max(1, Math.Min(bytes.Length, 16384)));
     try {
-      if (!StartDocPrinter(hPrinter, 1, di)) throw new Exception("StartDocPrinter failed");
-      if (!StartPagePrinter(hPrinter)) throw new Exception("StartPagePrinter failed");
-      IntPtr unmanaged = Marshal.AllocCoTaskMem(bytes.Length);
-      Marshal.Copy(bytes, 0, unmanaged, bytes.Length);
-      int written = 0;
-      bool ok = WritePrinter(hPrinter, unmanaged, bytes.Length, out written);
+      if (!StartDocPrinter(hPrinter, 1, di)) {
+        throw new Exception("StartDocPrinterW failed (Win32 error " + Marshal.GetLastWin32Error() + ")");
+      }
+      docStarted = true;
+      if (!StartPagePrinter(hPrinter)) {
+        throw new Exception("StartPagePrinter failed (Win32 error " + Marshal.GetLastWin32Error() + ")");
+      }
+      pageStarted = true;
+      int totalWritten = 0;
+      int chunkSize = 16384;
+      while (totalWritten < bytes.Length) {
+        int toWrite = Math.Min(chunkSize, bytes.Length - totalWritten);
+        Marshal.Copy(bytes, totalWritten, unmanaged, toWrite);
+        int written = 0;
+        if (!WritePrinter(hPrinter, unmanaged, toWrite, out written) || written <= 0) {
+          throw new Exception("WritePrinter failed at byte " + totalWritten + " (Win32 error " + Marshal.GetLastWin32Error() + ")");
+        }
+        totalWritten += written;
+      }
+      return totalWritten;
+    } finally {
       Marshal.FreeCoTaskMem(unmanaged);
-      EndPagePrinter(hPrinter);
-      EndDocPrinter(hPrinter);
-      if (!ok) throw new Exception("WritePrinter failed");
-      return written;
-    } finally { ClosePrinter(hPrinter); }
+      if (pageStarted) EndPagePrinter(hPrinter);
+      if (docStarted) EndDocPrinter(hPrinter);
+      if (hPrinter != IntPtr.Zero) ClosePrinter(hPrinter);
+    }
   }
 }
 "@
 Add-Type -TypeDefinition $code
-[RawPrinterHelper]::SendFile('${safeName}', '${safePath}')
+[TagmintRawSpooler]::SendFile('${safeName}', '${safePath}')
 `;
-  const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', psScript], { timeout: 15000 });
-  return { bytesSent: Number(stdout.trim()) || 0, target: printerName };
+
+  await fs.writeFile(psScriptPath, psScript, 'utf8');
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psScriptPath],
+      { timeout: 45000 }
+    );
+    const bytesSent = Number(stdout.trim());
+    if (!Number.isFinite(bytesSent) || bytesSent <= 0) {
+      throw new Error(`Windows spooler returned invalid byte count: ${stdout.trim()}`);
+    }
+    return { bytesSent, target: printerName };
+  } finally {
+    await fs.unlink(psScriptPath).catch(() => {});
+  }
 }
 
 async function sendRawOs({ printerName, data }) {
-  const tmpFile = path.join(os.tmpdir(), `tagmint-job-${Date.now()}.bin`);
+  const tmpFile = path.join(os.tmpdir(), `tagmint-job-${crypto.randomUUID()}.bin`);
   const buf = Buffer.from(data);
   await fs.writeFile(tmpFile, buf);
   try {
     if (process.platform === 'win32') {
       return await sendRawWindows(printerName, tmpFile);
     }
-    await execFileAsync('lp', ['-d', printerName, '-o', 'raw', tmpFile], { timeout: 15000 });
+    try {
+      await execFileAsync('lp', ['-d', printerName, '-t', 'Tagmint Label Job', '-o', 'raw', tmpFile], { timeout: 25000 });
+    } catch (err) {
+      // Fallback for strict macOS CUPS queues that reject -o raw without explicit MIME type
+      await execFileAsync('lp', ['-d', printerName, '-t', 'Tagmint Label Job', '-o', 'document-format=application/vnd.cups-raw', tmpFile], { timeout: 25000 });
+    }
     return { bytesSent: buf.length, target: printerName };
   } finally {
     await fs.unlink(tmpFile).catch(() => {});
   }
+}
+
+async function resetPrinterBuffer({ host, port = 9100, printerName, language = 'zpl' }) {
+  const cmdMap = {
+    zpl: Buffer.from('~JA\r\n~JX\r\n'),
+    tspl: Buffer.from('\x18\r\nCLS\r\n'),
+    escpos: Buffer.from([0x1b, 0x40]),
+    epl: Buffer.from('\nN\n'),
+    ezpl: Buffer.from('~Z\r\n'),
+    dpl: Buffer.from('\x02c\r'),
+    sbpl: Buffer.from('\x18\x1bA\x1bZ')
+  };
+  const resetBytes = cmdMap[language] || Buffer.from('\x18\r\n');
+
+  if (host) {
+    return sendRawTcp({ host, port, data: resetBytes, timeoutMs: 8000 });
+  }
+  if (!printerName) throw new Error('Missing printer name or IP host');
+
+  // Clear stuck OS queue jobs first
+  if (process.platform === 'win32') {
+    const safe = printerName.replace(/'/g, "''");
+    await execFileAsync('powershell.exe', [
+      '-NoProfile', '-Command',
+      `Get-PrintJob -PrinterName '${safe}' -ErrorAction SilentlyContinue | Remove-PrintJob -ErrorAction SilentlyContinue`
+    ], { timeout: 10000 }).catch(() => {});
+  } else {
+    await execFileAsync('cancel', ['-a', printerName], { timeout: 8000 }).catch(() => {});
+  }
+  return sendRawOs({ printerName, data: resetBytes });
 }
 
 /* ───────────────────── IPC Handlers ───────────────────── */
@@ -718,6 +841,19 @@ ipcMain.handle('printers:list', () => discoverSystemPrinters());
 ipcMain.handle('printers:discoverLan', (_ev, { subnet } = {}) => discoverLanPrinters(subnet || null));
 ipcMain.handle('printers:getSubnets', () => getLocalSubnets());
 ipcMain.handle('printers:getStatus', async (_ev, payload = {}) => {
+  const lockKey = getPrinterLockKey(payload);
+  // NEVER interrupt an active print transmission on TCP:9100 / USB with a competing status socket!
+  if (isPrinterBusy(lockKey)) {
+    return {
+      reachable: true,
+      state: 'warning',
+      stateLabel: 'Printing / Busy…',
+      canPrint: false,
+      busy: true,
+      details: 'A label job is currently transmitting. Status polling pauses automatically to prevent hangs.',
+      checks: { network: true }
+    };
+  }
   if (payload.host) {
     return probeLanPrinterStatus({ host: payload.host, port: payload.port || 9100, language: payload.language || 'zpl' });
   }
@@ -729,9 +865,16 @@ ipcMain.handle('printers:probeIp', async (_ev, { host, port = 9100, language = '
   return { ...status, identityRaw: id.raw || '' };
 });
 ipcMain.handle('printers:sendRaw', async (_ev, payload) => {
-  if (payload?.host) return sendRawTcp(payload);
-  if (!payload?.printerName) throw new Error('Missing printer name or IP host');
-  return sendRawOs(payload);
+  const lockKey = getPrinterLockKey(payload);
+  return withPrinterLock(lockKey, async () => {
+    if (payload?.host) return sendRawTcp(payload);
+    if (!payload?.printerName) throw new Error('Missing printer name or IP host');
+    return sendRawOs(payload);
+  });
+});
+ipcMain.handle('printers:resetBuffer', async (_ev, payload) => {
+  const lockKey = getPrinterLockKey(payload);
+  return withPrinterLock(lockKey, () => resetPrinterBuffer(payload || {}));
 });
 ipcMain.handle('printers:testTcp', (_ev, { host, port = 9100 }) => tcpCheck(host, port, 3000));
 

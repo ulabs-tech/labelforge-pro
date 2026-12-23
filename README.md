@@ -9,18 +9,21 @@ Modern, ultra-sharp cross-platform barcode label design & thermal printing studi
 ## Download Installers (`.exe` & `.dmg`)
 
 Latest desktop installers are published directly to the **[Main GitHub Release](https://github.com/ulabs-tech/labelforge-pro/releases/latest)**:
-- **Windows**: `Tagmint-Setup-1.1.0-win.exe` (installer) & `Tagmint-1.1.0-win-x64.exe` (portable)
-- **macOS**: `Tagmint-1.1.0-mac-arm64.dmg` (Apple Silicon M1–M4) & `Tagmint-1.1.0-mac-x64.dmg` (Intel)
+- **Windows**: `Tagmint-Setup-1.2.0-win.exe` (installer) & `Tagmint-1.2.0-win-x64.exe` (portable)
+- **macOS**: `Tagmint-1.2.0-mac-arm64.dmg` (Apple Silicon M1–M4) & `Tagmint-1.2.0-mac-x64.dmg` (Intel)
 
-## What’s New in Tagmint v1.1.0
+## What’s New in Tagmint v1.2.0 — Precision Thermal Engine v2
 
-- **First-Run Printer & Barcode Tag Setup Wizard (Zero Dummy Defaults)**:
-  - Opens directly on **Step 1: Printer Setup** — auto-discovers installed USB/system printers (Windows Spooler / macOS CUPS) + scans your local LAN network (TCP port 9100) + manual IP probe (`Test & Add`).
-  - Proceeds to **Step 2: Barcode Tag Setup** — live die-cut liner preview with exact roll dimensions, columns, spacing, sensor, DPI, and print language, opening a clean blank canvas with zero fake presets.
-- **Real-Time Printer Status Analyzer & Pre-Print Gate**:
-  - Live telemetry before printing for **Zebra ZPL `~HS`** (paper out, head open, ribbon out, paused, temperature), **TSPL `<ESC>!?`** bitmask (jam, cover open, hardware error), **Windows `Get-Printer`**, and **macOS CUPS `lpstat`/`lpq`**.
-  - Auto-polls every 3 seconds in Print Preview and pauses printing on offline/faulted printers with clear diagnostics and an explicit override option.
-- **Larger, Crisp Tagmint Branding**: Enlarged wordmark across the titlebar, setup wizard, and About dialog with proper macOS window traffic-light clearance.
+- **Per-Layer Crisp 1-Bit Renderer**: Text/lines/shapes use adaptive crisp thresholding (`document.fonts.ready` awaited, automatic hairline boost on 203 DPI heads); photos dither once; **1D/2D barcodes render at exact 1:1 integer printhead dots** (zero fractional stretch, zero dithering speckle, zero dilation).
+- **Fixed Blank / Hazy / Truncated Native Printer Streams**:
+  - **ZPL II**: Absolute `~SD00..30` darkness emitted before `^XA` (never negative relative `^MD`), `^PMN ^PON ^FWN` state reset, single-line verified `^GFA` ACS (`:` row-repeat), plus **Raw Hex** clone-compatibility option.
+  - **TSPL2 / EPL2**: Header emitted **once per job** (fixes blank skipped labels/hangs) + proper **1–15 `DENSITY`** mapping (fixes max-burn hazy/bleeding text) + dynamic `SET TEAR/PEEL/CUTTER`.
+  - **Godex EZPL & Datamax/Honeywell DPL**: Genuine **1-bit Windows BMP uploads** (`~Eb` / `<STX>IGB`) with zero truncation.
+  - **Sato SBPL**: Full untruncated `<ESC>GH` hex strips (chunked `<= 999` dots vertically).
+  - **ESC/POS**: Single `ESC @` init + **256-dot band-chunked `GS v 0`** to prevent RAM overflow hangs.
+- **Hang-Proof Serialized Raw Spoolers**: Per-printer I/O mutex lock (pauses status polling while transmitting), **8 KB chunked TCP:9100 streaming**, **Unicode Windows `WritePrinter` chunk loop**, **macOS CUPS `-o raw` / `vnd.cups-raw` fallback**, and one-click **`Reset`** buffer-clear button.
+- **First-Run Printer & Barcode Tag Setup Wizard (Zero Dummy Defaults)**: Auto-searches installed USB/OS printers + TCP:9100 LAN scan + live die-cut liner preview.
+- **Real-Time Printer Status Analyzer & Pre-Print Gate**: Live Zebra `~HS`, TSPL `<ESC>!?`, Windows `Get-Printer`, and macOS CUPS `lpstat`/`lpq` status checking before printing.
 - **Unique `.tmint` Template File System**:
   - Self-contained, versioned, **SHA-256 checksum-verified** `.tmint` container (`TMINT1`) storing templates, deduplicated images (`tmint-asset://`), printer profiles, settings, and Excel/CSV batch data with drag-and-drop & OS double-click support.
 - **Persistent App Memory & Performance Cache**:

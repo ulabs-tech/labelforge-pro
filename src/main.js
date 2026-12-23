@@ -203,7 +203,7 @@ appRoot.innerHTML = `
     <button type="button" class="menu-item-btn" data-menu="printers"><span>Printers &amp; LAN Setup…</span><span class="hint">Live</span></button>
     <button type="button" class="menu-item-btn" data-menu="doctor"><span>Print Quality Doctor…</span><span class="hint">Anti-Blur</span></button>
     <button type="button" class="menu-item-btn" data-menu="shortcuts"><span>Keyboard Shortcuts</span><span class="hint">?</span></button>
-    <button type="button" class="menu-item-btn" data-menu="about"><span>About Tagmint</span><span class="hint">v1.1</span></button>
+    <button type="button" class="menu-item-btn" data-menu="about"><span>About Tagmint</span><span class="hint">v1.2</span></button>
     <hr class="menu-divider"/>
     <button type="button" class="menu-item-btn" data-menu="reset"><span>Reset Workspace &amp; Re-Run Setup</span></button>
   </div>

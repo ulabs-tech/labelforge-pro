@@ -129,6 +129,7 @@ export function renderBarcodeToCanvas(opts, targetWidthPx, targetHeightPx) {
   outCanvas.width = wPx;
   outCanvas.height = hPx;
   const ctx = outCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = false;
   ctx.fillStyle = invert ? '#000000' : '#ffffff';
   ctx.fillRect(0, 0, wPx, hPx);
 
@@ -136,47 +137,70 @@ export function renderBarcodeToCanvas(opts, targetWidthPx, targetHeightPx) {
   if (!cleanText) return outCanvas;
 
   try {
+    if (typeof bwipjs.toCanvas !== 'function') return outCanvas;
+
     const snap = snapBarcodeModuleMm(moduleWidthMm, dpi);
-    const tmpCanvas = document.createElement('canvas');
-    const bwipOpts = {
+    const probeCanvas = document.createElement('canvas');
+    const baseOpts = {
       bcid: symbology,
       text: cleanText,
-      scale: is2D ? Math.max(2, Math.floor(Math.min(wPx, hPx) / 29)) : Math.max(2, snap.dots * 2),
+      scale: 1,
       includetext: false,
       barcolor: invert ? 'FFFFFF' : '000000',
       paddingwidth: 0,
       paddingheight: 0
     };
     if (!is2D) {
-      bwipOpts.height = 14;
+      baseOpts.height = 10;
     } else if (symbology === 'qrcode') {
-      bwipOpts.eclevel = ['L', 'M', 'Q', 'H'].includes(ecLevel) ? ecLevel : 'M';
+      baseOpts.eclevel = ['L', 'M', 'Q', 'H'].includes(ecLevel) ? ecLevel : 'M';
     }
 
-    if (typeof bwipjs.toCanvas === 'function') {
-      bwipjs.toCanvas(tmpCanvas, bwipOpts);
-    } else {
-      return outCanvas;
-    }
+    // Measure exact integer module dimensions at 1 dot per module
+    bwipjs.toCanvas(probeCanvas, baseOpts);
+    const modW = Math.max(1, probeCanvas.width);
+    const modH = Math.max(1, probeCanvas.height);
 
-    ctx.imageSmoothingEnabled = false;
     if (is2D || preserveAspect) {
-      const ratio = Math.min(wPx / tmpCanvas.width, hPx / tmpCanvas.height);
-      const drawW = Math.floor(tmpCanvas.width * ratio);
-      const drawH = Math.floor(tmpCanvas.height * ratio);
+      // Exact integer module magnification (no fractional anti-aliased squares!)
+      const intScale = Math.max(1, Math.floor(Math.min(wPx / modW, hPx / modH)));
+      const tmpCanvas = document.createElement('canvas');
+      bwipjs.toCanvas(tmpCanvas, { ...baseOpts, scale: intScale });
+      const drawW = tmpCanvas.width;
+      const drawH = tmpCanvas.height;
       const dx = Math.floor((wPx - drawW) / 2);
       const dy = Math.floor((hPx - drawH) / 2);
       ctx.drawImage(tmpCanvas, dx, dy, drawW, drawH);
     } else {
-      const textBand = showText ? Math.max(12, Math.round(hPx * 0.28)) : 0;
+      // 1D barcode: preserve exact integer dot X-dimension so every bar/space is uniform
+      const textGap = showText ? Math.max(2, Math.round(hPx * 0.05)) : 0;
+      const desiredFontPx = showText ? Math.max(9, Math.round((textSize * dpi) / 72)) : 0;
+      const maxTextBand = showText ? Math.round(hPx * 0.40) : 0;
+      const textBand = showText ? Math.min(maxTextBand, Math.max(13, desiredFontPx + textGap)) : 0;
       const barH = Math.max(8, hPx - textBand);
-      ctx.drawImage(tmpCanvas, 0, 0, wPx, barH);
+      const maxFitScale = Math.floor(wPx / modW);
+      const desiredScale = Math.max(1, snap.dots);
+      const intScale = maxFitScale >= 1 ? Math.min(desiredScale, maxFitScale) : 1;
+
+      const tmpCanvas = document.createElement('canvas');
+      bwipjs.toCanvas(tmpCanvas, { ...baseOpts, scaleX: intScale, scaleY: 1, height: Math.max(8, barH) });
+
+      if (tmpCanvas.width <= wPx) {
+        const dx = Math.floor((wPx - tmpCanvas.width) / 2);
+        // Draw 1:1 horizontally (ZERO stretching!), exact barH vertically
+        ctx.drawImage(tmpCanvas, 0, 0, tmpCanvas.width, tmpCanvas.height, dx, 0, tmpCanvas.width, barH);
+      } else {
+        // Box is physically narrower than minimum 1-dot modules: fallback clamped draw
+        ctx.drawImage(tmpCanvas, 0, 0, wPx, barH);
+      }
+
       if (showText) {
-        const fontPx = Math.max(9, Math.min(textBand, Math.round((textSize * dpi) / 72)));
+        const fontPx = Math.max(8, Math.min(textBand - textGap, desiredFontPx));
         ctx.fillStyle = invert ? '#ffffff' : '#000000';
-        ctx.font = `600 ${fontPx}px "Inter", "Arial", sans-serif`;
+        ctx.font = `700 ${fontPx}px Arial, Helvetica, sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
+        // Draw digits strictly below barH + textGap (zero overlap with bars!)
         ctx.fillText(cleanText, Math.round(wPx / 2), hPx);
       }
     }

@@ -1,7 +1,7 @@
 {
   "name": "tagmint",
   "productName": "Tagmint",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Tagmint — Barcode Label Print studio for macOS and Windows with ultra-sharp native ZPL II, TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, vector PDF, .tmint portable templates, and persistent app memory.",
   "main": "electron/main.js",
   "type": "module",

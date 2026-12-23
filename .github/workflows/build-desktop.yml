@@ -43,11 +43,18 @@ jobs:
 
           > **First launch on macOS (unsigned / ad-hoc signed build):** Drag **Tagmint** into **Applications**, then right-click **Tagmint.app → Open** once (or run \`xattr -cr /Applications/Tagmint.app\` in Terminal).
 
-          ### What's Fixed & New in ${TAG}
-          - **First-Run Printer Setup & Barcode Tag Setup Wizard**: App launches straight into **Step 1: Printer Setup** (auto-searches installed OS/USB printers + scans local LAN on TCP port 9100 + manual IP test) → **Step 2: Barcode Tag Setup** (clean blank canvas — **zero dummy presets or fake printers**).
-          - **Larger, Crisp Tagmint Logo**: Enlarged wordmark in the titlebar (\`40px\`), setup wizard (\`56px\`), and About dialog (\`84px\`) with macOS traffic-light clearance.
-          - **Real-Time Printer Status Analyzer & Pre-Print Gate**: Live polling for Zebra ZPL \`~HS\` (paper out, head open, ribbon out, paused, temperature), TSPL \`<ESC>!?\` bitmask (jam, cover open, hardware error), Windows \`Get-Printer\` queue/offline state, and macOS CUPS \`lpstat\`/\`lpq\`. Automatically pauses printing on offline/faulted printers with clear inline diagnostics and an explicit override option.
-          - **Core Studio**: Native ZPL II (\`^GFA\` ACS), TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, exact-mm Vector PDF, lossless 1-bit PNG, SHA-256 verified \`.tmint\` packages, and persistent v2 app memory (\`tagmint-memory-v2\`).
+          ### What's Fixed & New in ${TAG} — Precision Thermal Engine v2
+          - **Zero Blank / Hazy / Fuzzy Labels**:
+            - **Per-Layer 1-Bit Thermal Rendering**: Text/lines/shapes use adaptive crisp thresholding (\`document.fonts.ready\` awaited, automatic hairline boost on 203 DPI heads); photos dither once; **1D/2D barcodes render at exact 1:1 integer printhead dots** with zero fractional stretching, zero dithering speckle, and zero stroke-boost dilation.
+            - **Fixed ZPL II Blank/Corrupt Jobs**: Replaced relative \`^MD\` (which could go negative and print blank white labels!) with absolute **\`~SD00..30\`** emitted before \`^XA\`, added \`^PMN ^PON ^FWN\` state reset, single-line verified **\`^GFA\` ACS compression** (with \`:\` row-repeat), plus a **Raw Hex** toggle for clone printers.
+            - **Fixed TSPL2 / EPL2 Max-Burn Hazy Text & Skipped Labels**: Mapped Tagmint's 1–30 darkness slider cleanly onto hardware **1–15 \`DENSITY\`** (stopping max-burn 15 overheating/smudging!), emitted \`SIZE\`/\`GAP\`/\`SET\` headers **once per job** instead of every row, and matched \`SET TEAR/PEEL/CUTTER\` to post-print mode.
+            - **Fixed Truncated/Broken SBPL, DPL, EZPL & ESC/POS**: Replaced truncated 192/200-char hex stubs with **full untruncated Sato SBPL \`<ESC>GH\` strips**, genuine **1-bit Windows BMP uploads** for **Godex EZPL (\`~Eb\`)** and **Honeywell/Datamax DPL (\`<STX>IGB\`)**, and **256-dot band-chunked ESC/POS \`GS v 0\`** (single \`ESC @\` init).
+          - **Zero Printer Hangs & Stuck Queues**:
+            - **Per-printer I/O mutex lock** + automatic pause of 3s status polling during transmission so \`~HS\` / \`<ESC>!?\` probes never collide with active print bytes on TCP:9100 / USB.
+            - **8 KB chunked TCP:9100 streaming** with drain backpressure + 180 ms flush settle.
+            - **Unicode Windows Spooler (\`OpenPrinterW\` / \`StartDocPrinterW\`)** with 16 KB chunked \`WritePrinter\` loop, guaranteed \`finally\` cleanup, \`-File\` \`.ps1\` execution, and 45s Defender-safe timeout.
+            - **macOS CUPS fallback** (\`-o raw\` → \`-o document-format=application/vnd.cups-raw\`).
+            - **One-click \`Reset\` button** in Print Preview to cancel stuck jobs and clear the printer buffer (\`~JA\` / \`CLS\` / \`ESC @\`).
           EOF
           )"
           if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
