@@ -1,0 +1,721 @@
+/**
+ * LabelForge Pro — Main Application Entry Point.
+ * Wires multi-document tabs, accessible toolbars, contextual formatting ribbon,
+ * element insertion rails, live canvas, inspector, modals, keyboard shortcuts,
+ * and Electron desktop printer IPC.
+ */
+
+import './styles/main.css';
+import { store, showToast, announce } from './state/store.js';
+import { UI_ICONS } from './data/icons.js';
+import { THERMAL_FONTS, createDefaultPBMC, makeId } from './data/presets.js';
+import { BARCODE_SYMBOLOGIES, BARCODE_2D_SYMBOLOGIES } from './engine/barcodeEngine.js';
+import { detectProfileFromName } from './engine/printerProfiles.js';
+import { analyzePrintQuality } from './engine/qualityDoctor.js';
+import { downloadBlob } from './engine/commandGenerators.js';
+import { renderLabelCanvas } from './engine/thermalRenderer.js';
+import { formatMeasure, mmToDotsInt } from './engine/units.js';
+import { LabelCanvasController } from './ui/canvas.js';
+import { InspectorController } from './ui/inspector.js';
+import {
+  openTemplateSettingsDialog,
+  openPrintPreviewDialog,
+  openQualityDoctorDialog,
+  openDataStudioDialog,
+  openGalleryDialog,
+  openPrinterManagerDialog,
+  openSymbolPickerDialog,
+  openShortcutsDialog
+} from './ui/dialogs.js';
+
+function esc(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+const appRoot = document.getElementById('app');
+
+appRoot.innerHTML = `
+  <div class="app-shell">
+    <!-- Title / Multi-Document Tab Bar -->
+    <header class="titlebar">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 4h10l4 4v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/>
+            <path d="M8 14v3M11 12v5M14 13v4M16.5 14v3"/>
+          </svg>
+        </span>
+        <span>LabelForge Pro</span>
+      </div>
+      <div class="tab-bar" role="tablist" aria-label="Open label templates" id="tab-bar"></div>
+      <button type="button" class="tab-add-btn" id="btn-new-tab" title="New Template Tab" aria-label="New template tab">${UI_ICONS.plus}</button>
+      <div class="titlebar-right">
+        <button type="button" class="printer-pill" id="btn-printer-pill" title="Manage Printers">
+          <span class="printer-dot" id="pill-dot"></span>
+          <span id="pill-name" style="overflow:hidden;text-overflow:ellipsis;">Zebra ZTC ZD230</span>
+          <span class="pill-lang" id="pill-lang">ZPL II</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary Action Toolbar -->
+    <div class="main-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Main actions">
+      <div class="tb-group" role="group" aria-label="Document">
+        <button type="button" class="tb-btn" id="tb-menu" popovertarget="app-menu" aria-haspopup="menu" aria-expanded="false" title="Menu">${UI_ICONS.menu}<span>Menu</span></button>
+        <button type="button" class="tb-btn" id="tb-create" title="Create New or From Gallery">${UI_ICONS.plusBox}<span>Create</span></button>
+        <button type="button" class="tb-btn" id="tb-save" title="Save Project (Ctrl/Cmd+S)">${UI_ICONS.save}<span>Save</span></button>
+        <button type="button" class="tb-btn tb-primary" id="tb-print" title="Print Preview & Send (Ctrl/Cmd+P)">${UI_ICONS.print}<span>Print</span></button>
+      </div>
+      <span role="separator" aria-orientation="vertical" class="tb-sep"></span>
+      <div class="tb-group" role="group" aria-label="Layout">
+        <button type="button" class="tb-btn" id="tb-tpl" title="Template Setting (Ctrl/Cmd+T)">${UI_ICONS.template}<span>Template Setting</span></button>
+        <button type="button" class="tb-btn" id="tb-rotview" title="Rotate View 90°">${UI_ICONS.rotateView}<span>Rotate View</span></button>
+      </div>
+      <span role="separator" aria-orientation="vertical" class="tb-sep"></span>
+      <div class="tb-group" role="group" aria-label="Edit">
+        <button type="button" class="tb-btn" id="tb-copy" title="Duplicate Selected (Ctrl/Cmd+D)">${UI_ICONS.copy}<span>Copy</span></button>
+        <button type="button" class="tb-btn" id="tb-lock" title="Lock / Unlock Selected">${UI_ICONS.lock}<span>Lock</span></button>
+        <button type="button" class="tb-btn" id="tb-rot90" title="Rotate Selected 90°">${UI_ICONS.rotate90}<span>Rotate</span></button>
+        <button type="button" class="tb-btn" id="tb-del" title="Delete Selected (Del)">${UI_ICONS.trash}<span>Delete</span></button>
+        <button type="button" class="tb-btn" id="tb-undo" title="Undo (Ctrl/Cmd+Z)">${UI_ICONS.undo}<span>Undo</span></button>
+        <button type="button" class="tb-btn" id="tb-redo" title="Redo (Ctrl/Cmd+Shift+Z)">${UI_ICONS.redo}<span>Redo</span></button>
+      </div>
+      <div class="tb-toggles">
+        <label class="tb-check"><input type="checkbox" id="chk-aux" checked /> Auxiliary Line</label>
+        <label class="tb-check"><input type="checkbox" id="chk-grid" /> Layout Grids</label>
+        <label class="tb-check" title="Preview exact 1-bit thermal dots at printer DPI"><input type="checkbox" id="chk-mono" /> 1-Bit Preview</label>
+      </div>
+    </div>
+
+    <!-- Contextual Formatting Ribbon -->
+    <div class="format-ribbon" role="toolbar" aria-label="Element formatting" id="format-ribbon">
+      <select class="rib-select" id="rib-font" aria-label="Font family" style="width:142px;">
+        ${THERMAL_FONTS.map((f) => `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join('')}
+      </select>
+      <input class="rib-input" id="rib-size" type="number" step="0.2" min="3" max="120" value="7" aria-label="Font size in points" style="width:58px;" />
+      <span role="separator" aria-orientation="vertical" class="rib-sep"></span>
+      <button type="button" class="rib-btn" id="rib-bold" aria-pressed="false" title="Bold"><strong>B</strong></button>
+      <button type="button" class="rib-btn" id="rib-italic" aria-pressed="false" title="Italic"><em>I</em></button>
+      <button type="button" class="rib-btn" id="rib-under" aria-pressed="false" title="Underline"><u>U</u></button>
+      <button type="button" class="rib-btn" id="rib-strike" aria-pressed="false" title="Strikethrough"><s>S</s></button>
+      <button type="button" class="rib-btn" id="rib-wrap" aria-pressed="false" title="Word Wrap">W</button>
+      <button type="button" class="rib-btn" id="rib-invert" aria-pressed="false" title="Reverse (White on Black)">▣</button>
+      <span role="separator" aria-orientation="vertical" class="rib-sep"></span>
+      <select class="rib-select" id="rib-bc" aria-label="Barcode symbology" style="width:118px;">
+        ${[...BARCODE_SYMBOLOGIES, ...BARCODE_2D_SYMBOLOGIES].map((s) => `<option value="${s.id}">${s.label}</option>`).join('')}
+      </select>
+      <select class="rib-select" id="rib-stroke" aria-label="Line or border thickness" style="width:74px;">
+        <option value="0.15">0.15mm</option>
+        <option value="0.25">0.25mm</option>
+        <option value="0.35" selected>0.35mm</option>
+        <option value="0.6">0.60mm</option>
+        <option value="1.0">1.00mm</option>
+        <option value="1.6">1.60mm</option>
+      </select>
+      <span class="rib-spacer"></span>
+      <button type="button" class="rib-badge good" id="rib-sharp-badge" style="border:none;cursor:pointer;" title="Open Print Quality Doctor">
+        ● Sharp 100
+      </button>
+    </div>
+
+    <!-- Main Studio Body -->
+    <div class="workspace-body">
+      <!-- Left Element Insertion Rail -->
+      <nav class="side-rail" role="toolbar" aria-orientation="vertical" aria-label="Insert elements">
+        <button type="button" class="rail-btn" id="tool-text" title="Add Text">${UI_ICONS.text}</button>
+        <button type="button" class="rail-btn" id="tool-barcode" title="Add 1D Barcode (Code 128 / EAN-13 / UPC)">${UI_ICONS.barcode}</button>
+        <button type="button" class="rail-btn" id="tool-qr" title="Add 2D QR / DataMatrix Code">${UI_ICONS.qr}</button>
+        <button type="button" class="rail-btn" id="tool-image" title="Insert Image / Logo (Auto Dither)">${UI_ICONS.image}</button>
+        <button type="button" class="rail-btn" id="tool-symbol" title="Vector Retail / Care Symbols">${UI_ICONS.symbol}</button>
+        <span class="rail-sep" role="separator"></span>
+        <button type="button" class="rail-btn" id="tool-date" title="Dynamic Date / Expiry / Serial #">${UI_ICONS.clock}</button>
+        <button type="button" class="rail-btn" id="tool-line" title="Add Line / Divider">${UI_ICONS.line}</button>
+        <button type="button" class="rail-btn" id="tool-shape" title="Add Rectangle / Circle / Frame">${UI_ICONS.shape}</button>
+        <span class="rail-sep" role="separator"></span>
+        <button type="button" class="rail-btn" id="tool-excel" title="Import Excel / CSV Batch Data">${UI_ICONS.excel}</button>
+        <button type="button" class="rail-btn" id="tool-table" title="Insert Table / Grid">${UI_ICONS.table}</button>
+      </nav>
+
+      <!-- Interactive Canvas + Rulers -->
+      <main class="canvas-shell" id="canvas-shell"></main>
+
+      <!-- Right Vertical Align & Layer Rail -->
+      <div class="side-rail right-rail" role="toolbar" aria-orientation="vertical" aria-label="Alignment and layer order">
+        <button type="button" class="rail-btn" data-align="left" title="Align Left">${UI_ICONS.alignLeft}</button>
+        <button type="button" class="rail-btn" data-align="hcenter" title="Center Horizontally">${UI_ICONS.alignHCenter}</button>
+        <button type="button" class="rail-btn" data-align="right" title="Align Right">${UI_ICONS.alignRight}</button>
+        <button type="button" class="rail-btn" data-align="top" title="Align Top">${UI_ICONS.alignTop}</button>
+        <button type="button" class="rail-btn" data-align="vcenter" title="Center Vertically">${UI_ICONS.alignVCenter}</button>
+        <button type="button" class="rail-btn" data-align="bottom" title="Align Bottom">${UI_ICONS.alignBottom}</button>
+        <span class="rail-sep" role="separator"></span>
+        <button type="button" class="rail-btn" data-dist="h" title="Distribute Horizontally (3+ selected)">${UI_ICONS.distH}</button>
+        <button type="button" class="rail-btn" data-dist="v" title="Distribute Vertically (3+ selected)">${UI_ICONS.distV}</button>
+        <span class="rail-sep" role="separator"></span>
+        <button type="button" class="rail-btn" data-layer="forward" title="Bring Forward">${UI_ICONS.bringForward}</button>
+        <button type="button" class="rail-btn" data-layer="backward" title="Send Backward">${UI_ICONS.sendBackward}</button>
+        <button type="button" class="rail-btn" data-layer="front" title="Bring to Front">${UI_ICONS.bringFront}</button>
+        <button type="button" class="rail-btn" data-layer="back" title="Send to Back">${UI_ICONS.sendBack}</button>
+      </div>
+
+      <!-- Contextual Inspector Panel -->
+      <aside class="inspector" id="inspector" aria-label="Properties inspector"></aside>
+    </div>
+
+    <!-- Status Bar -->
+    <footer class="statusbar">
+      <div class="status-left">
+        <button type="button" class="status-link" id="st-size" title="Click to open Template Settings">Label size: 50mm × 25mm</button>
+        <span class="status-mono" id="st-dots">400 × 200 dots @ 203 DPI</span>
+        <span class="status-mono" id="st-pos">Position: 0.0 mm  0.0 mm</span>
+      </div>
+      <div class="status-right">
+        <button type="button" class="status-link" id="st-unit" title="Switch unit (mm / in / dots)">Unit: mm</button>
+        <button type="button" class="status-link" id="st-dotgrid" title="Toggle printhead DPI dot grid">DPI Grid</button>
+        <div class="zoom-group">
+          <button type="button" class="zoom-btn" id="btn-fit" title="Fit to screen (Ctrl/Cmd+0)" aria-label="Fit to screen">${UI_ICONS.fit}</button>
+          <button type="button" class="zoom-btn" id="btn-zout" title="Zoom out" aria-label="Zoom out">${UI_ICONS.zoomOut}</button>
+          <input type="range" class="zoom-slider" id="zoom-slider" min="35" max="700" value="320" aria-label="Canvas zoom level" />
+          <button type="button" class="zoom-btn" id="btn-zin" title="Zoom in" aria-label="Zoom in">${UI_ICONS.zoomIn}</button>
+          <span class="status-mono" id="zoom-pct" style="min-width:38px;text-align:right;">100%</span>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Native App Menu Popover -->
+  <div id="app-menu" popover class="app-menu-popover" aria-label="File and tools menu">
+    <button type="button" class="menu-item-btn" data-menu="gallery"><span>Template Gallery…</span><span class="hint">9 Presets</span></button>
+    <button type="button" class="menu-item-btn" data-menu="new-blank"><span>New Blank Label</span><span class="hint">⌘N</span></button>
+    <button type="button" class="menu-item-btn" data-menu="open"><span>Open Project (.lfproj)…</span><span class="hint">⌘O</span></button>
+    <button type="button" class="menu-item-btn" data-menu="save"><span>Save / Export .lfproj</span><span class="hint">⌘S</span></button>
+    <hr class="menu-divider"/>
+    <button type="button" class="menu-item-btn" data-menu="import-data"><span>Import Excel / CSV…</span><span class="hint">Batch</span></button>
+    <button type="button" class="menu-item-btn" data-menu="export-png"><span>Export 1-Bit Crisp PNG</span><span class="hint">Lossless</span></button>
+    <hr class="menu-divider"/>
+    <button type="button" class="menu-item-btn" data-menu="printers"><span>Printers &amp; LAN Setup…</span><span class="hint">All Brands</span></button>
+    <button type="button" class="menu-item-btn" data-menu="doctor"><span>Print Quality Doctor…</span><span class="hint">Anti-Blur</span></button>
+    <button type="button" class="menu-item-btn" data-menu="shortcuts"><span>Keyboard Shortcuts</span><span class="hint">?</span></button>
+    <hr class="menu-divider"/>
+    <button type="button" class="menu-item-btn" data-menu="reset"><span>Reset Default PBMC Demo</span></button>
+  </div>
+
+  <!-- Hidden File Inputs -->
+  <input type="file" id="hidden-img-input" accept="image/*" hidden />
+  <input type="file" id="hidden-open-input" accept=".lfproj,.json" hidden />
+`;
+
+// Instantiate canvas and inspector controllers
+const stPos = document.getElementById('st-pos');
+const canvasCtrl = new LabelCanvasController(document.getElementById('canvas-shell'), {
+  onCursorMove: (mm) => {
+    const doc = store.getActiveDoc();
+    const dpi = Number(store.printSettings.dpi || doc.dpi || 203);
+    stPos.textContent = `Position: ${formatMeasure(mm.x, doc.unit, dpi)}  ${formatMeasure(mm.y, doc.unit, dpi)}`;
+  }
+});
+
+const inspectorCtrl = new InspectorController(document.getElementById('inspector'), {
+  onOpenDoctor: openQualityDoctorDialog,
+  onOpenTemplate: openTemplateSettingsDialog,
+  onOpenData: openDataStudioDialog
+});
+
+// Synchronize Header Tabs, Ribbon, Printer Pill & Status Bar
+function syncChrome() {
+  const doc = store.getActiveDoc();
+  const printer = store.getActivePrinter();
+  const sel = store.getSelectedElements();
+  const primary = sel[0] || null;
+  const dpi = Number(store.printSettings.dpi || doc.dpi || 203);
+
+  // Tabs
+  const tabBar = document.getElementById('tab-bar');
+  tabBar.innerHTML = store.docs.map((d) => `
+    <div class="doc-tab" role="tab" aria-selected="${d.id === store.activeDocId}" data-tab="${esc(d.id)}" tabindex="${d.id === store.activeDocId ? 0 : -1}">
+      <span class="doc-tab-label">${esc(d.name)}</span>
+      ${store.docs.length > 1 ? `<button type="button" class="doc-tab-close" data-close-tab="${esc(d.id)}" aria-label="Close ${esc(d.name)}">${UI_ICONS.close}</button>` : ''}
+    </div>
+  `).join('');
+
+  tabBar.querySelectorAll('[data-tab]').forEach((tab) => {
+    tab.addEventListener('click', (e) => {
+      if (e.target.closest('[data-close-tab]')) return;
+      store.setActiveDoc(tab.dataset.tab);
+    });
+  });
+  tabBar.querySelectorAll('[data-close-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => store.closeDoc(btn.dataset.closeTab));
+  });
+
+  // Printer Pill & Sharpness Badge
+  const report = analyzePrintQuality({ template: doc, printer, printSettings: store.printSettings });
+  const pillDot = document.getElementById('pill-dot');
+  pillDot.className = `printer-dot ${report.grade.tone === 'good' ? '' : report.grade.tone}`;
+  document.getElementById('pill-name').textContent = printer.name.replace(/Technologies\s*/i, '').slice(0, 26);
+  document.getElementById('pill-lang').textContent = (store.printSettings.printMode || printer.language).toUpperCase();
+
+  const badge = document.getElementById('rib-sharp-badge');
+  badge.className = `rib-badge ${report.grade.tone}`;
+  badge.textContent = `● ${report.grade.label.split(' ')[0]} ${report.score}`;
+
+  // Primary Toolbar enabled states
+  const hasSel = sel.length > 0;
+  const setDisabled = (id, dis) => document.getElementById(id)?.setAttribute('aria-disabled', dis ? 'true' : 'false');
+  setDisabled('tb-copy', !hasSel);
+  setDisabled('tb-lock', !hasSel);
+  setDisabled('tb-rot90', !hasSel);
+  setDisabled('tb-del', !hasSel);
+  setDisabled('tb-undo', !store.canUndo());
+  setDisabled('tb-redo', !store.canRedo());
+
+  document.getElementById('chk-aux').checked = store.showAuxiliary;
+  document.getElementById('chk-grid').checked = store.showGrid;
+  document.getElementById('chk-mono').checked = store.previewMono;
+
+  // Contextual Ribbon
+  const isText = primary && (primary.type === 'text' || primary.type === 'date');
+  const isBc = primary && (primary.type === 'barcode' || primary.type === 'qrcode');
+  const isLineShape = primary && (primary.type === 'line' || primary.type === 'shape' || primary.type === 'table');
+
+  const fontSel = document.getElementById('rib-font');
+  const sizeInp = document.getElementById('rib-size');
+  const bcSel = document.getElementById('rib-bc');
+  const strokeSel = document.getElementById('rib-stroke');
+
+  fontSel.disabled = !isText;
+  sizeInp.disabled = !isText;
+  bcSel.disabled = !isBc;
+  strokeSel.disabled = !isLineShape;
+
+  if (isText) {
+    fontSel.value = primary.fontFamily || THERMAL_FONTS[0].id;
+    sizeInp.value = Number(primary.fontSize || 7).toFixed(1);
+  }
+  if (isBc) bcSel.value = primary.symbology || 'code128';
+  if (isLineShape) strokeSel.value = String(primary.strokeWidth ?? 0.35);
+
+  const setPressed = (id, on, dis = false) => {
+    const b = document.getElementById(id);
+    if (!b) return;
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.setAttribute('aria-disabled', dis ? 'true' : 'false');
+  };
+  setPressed('rib-bold', Boolean(isText && primary.bold), !isText);
+  setPressed('rib-italic', Boolean(isText && primary.italic), !isText);
+  setPressed('rib-under', Boolean(isText && primary.underline), !isText);
+  setPressed('rib-strike', Boolean(isText && primary.strikethrough), !isText);
+  setPressed('rib-wrap', Boolean(isText && primary.wordWrap), !isText);
+  setPressed('rib-invert', Boolean(primary && primary.invert), !hasSel);
+
+  // Align & layer rail states
+  document.querySelectorAll('[data-align]').forEach((b) => b.setAttribute('aria-disabled', hasSel ? 'false' : 'true'));
+  document.querySelectorAll('[data-dist]').forEach((b) => b.setAttribute('aria-disabled', sel.length >= 3 ? 'false' : 'true'));
+  document.querySelectorAll('[data-layer]').forEach((b) => b.setAttribute('aria-disabled', sel.length === 1 ? 'false' : 'true'));
+
+  // Status bar
+  document.getElementById('st-size').textContent = `Label size: ${doc.width}mm × ${doc.height}mm${doc.columns > 1 ? ` (${doc.columns}-up)` : ''}`;
+  document.getElementById('st-dots').textContent = `${mmToDotsInt(doc.width, dpi)} × ${mmToDotsInt(doc.height, dpi)} dots @ ${dpi} DPI`;
+  document.getElementById('st-unit').textContent = `Unit: ${doc.unit || 'mm'}`;
+  document.getElementById('zoom-slider').value = Math.round(store.zoom * 100);
+  document.getElementById('zoom-pct').textContent = `${Math.round(store.zoom * 100)}%`;
+}
+
+store.subscribe((topic) => {
+  syncChrome();
+  if (topic === 'zoom') return;
+  if (topic === 'selection') {
+    canvasCtrl.renderElements();
+    inspectorCtrl.render();
+    return;
+  }
+  canvasCtrl.render();
+  inspectorCtrl.render();
+});
+
+// Toolbar Actions
+async function saveProject() {
+  const payload = JSON.stringify({
+    app: 'LabelForge Pro',
+    version: '1.0.0',
+    doc: store.getActiveDoc(),
+    printSettings: store.printSettings
+  }, null, 2);
+  const fname = `${store.getActiveDoc().name.replace(/\s+/g, '_')}.lfproj`;
+  if (store.isElectron) {
+    const res = await window.labelForgeDesktop.saveProjectFile(payload, fname);
+    if (res.saved) showToast(`Saved ${res.filePath}`, 'good');
+  } else {
+    downloadBlob(payload, fname, 'application/json');
+    showToast(`Saved project "${fname}"`, 'good');
+  }
+}
+
+async function openProjectFile() {
+  if (store.isElectron) {
+    const res = await window.labelForgeDesktop.openProjectFile();
+    if (!res.canceled && res.content) {
+      loadProjectJSON(res.content);
+    }
+    return;
+  }
+  document.getElementById('hidden-open-input').click();
+}
+
+function loadProjectJSON(text) {
+  try {
+    const parsed = JSON.parse(text);
+    const doc = parsed.doc || parsed;
+    if (!doc.width || !doc.height || !Array.isArray(doc.elements)) throw new Error('Invalid .lfproj file');
+    store.addDoc(doc);
+    if (parsed.printSettings) store.setPrintSettings(parsed.printSettings);
+    showToast(`Opened "${doc.name}"`, 'good');
+  } catch (err) {
+    showToast(`Could not open project: ${err.message}`, 'bad');
+  }
+}
+
+function createBlankTab() {
+  store.addDoc({
+    id: makeId('doc'),
+    name: `Label ${store.docs.length + 1}`,
+    width: 50, height: 25, columns: 1, colSpacing: 0, rows: 1, rowSpacing: 2,
+    sheetMode: 'roll', cornerRadius: 2, dpi: store.getActivePrinter().dpi || 203,
+    sensorType: 'gap', gapHeight: 2, safeMargin: 1.5, unit: 'mm',
+    elements: [
+      { id: makeId(), type: 'text', name: 'Heading', x: 3, y: 3, w: 40, h: 6, text: 'NEW LABEL', fontSize: 10, bold: true, align: 'left' }
+    ]
+  });
+  showToast('Created blank 50×25 mm label', 'good');
+}
+
+document.getElementById('btn-new-tab').addEventListener('click', createBlankTab);
+document.getElementById('btn-printer-pill').addEventListener('click', openPrinterManagerDialog);
+document.getElementById('tb-create').addEventListener('click', openGalleryDialog);
+document.getElementById('tb-save').addEventListener('click', saveProject);
+document.getElementById('tb-print').addEventListener('click', openPrintPreviewDialog);
+document.getElementById('tb-tpl').addEventListener('click', openTemplateSettingsDialog);
+document.getElementById('tb-rotview').addEventListener('click', () => {
+  store.viewRotation = (store.viewRotation + 90) % 360;
+  canvasCtrl.applyTransform();
+  announce(`View rotated to ${store.viewRotation} degrees`);
+});
+document.getElementById('tb-copy').addEventListener('click', () => {
+  if (store.duplicateSelected()) showToast('Duplicated selection', 'info', 1400);
+});
+document.getElementById('tb-lock').addEventListener('click', () => {
+  const sel = store.getSelectedElements();
+  if (!sel.length) return;
+  const next = !sel.every((e) => e.locked);
+  store.updateElements(store.selectedIds, { locked: next });
+  showToast(next ? 'Locked selected element(s)' : 'Unlocked selected element(s)', 'info', 1400);
+});
+document.getElementById('tb-rot90').addEventListener('click', () => {
+  if (!store.selectedIds.length) return;
+  store.updateElements(store.selectedIds, (el) => {
+    el.rotation = ((el.rotation || 0) + 90) % 360;
+  });
+});
+document.getElementById('tb-del').addEventListener('click', () => store.deleteSelected());
+document.getElementById('tb-undo').addEventListener('click', () => { if (store.undo()) announce('Undid last action'); });
+document.getElementById('tb-redo').addEventListener('click', () => { if (store.redo()) announce('Redid action'); });
+
+document.getElementById('chk-aux').addEventListener('change', (e) => {
+  store.showAuxiliary = e.target.checked;
+  store.emit('view');
+});
+document.getElementById('chk-grid').addEventListener('change', (e) => {
+  store.showGrid = e.target.checked;
+  store.emit('view');
+});
+document.getElementById('chk-mono').addEventListener('change', (e) => {
+  store.previewMono = e.target.checked;
+  store.emit('view');
+  showToast(store.previewMono ? 'Showing exact 1-bit thermal dots' : 'Showing vector design view', 'info', 1800);
+});
+
+// Contextual Formatting Ribbon bindings
+document.getElementById('rib-font').addEventListener('change', (e) => {
+  store.updateElements(store.selectedIds, { fontFamily: e.target.value });
+});
+document.getElementById('rib-size').addEventListener('change', (e) => {
+  const v = Number.parseFloat(e.target.value);
+  if (Number.isFinite(v)) store.updateElements(store.selectedIds, { fontSize: v });
+});
+const toggleFlag = (id, key) => {
+  document.getElementById(id).addEventListener('click', (e) => {
+    if (e.currentTarget.getAttribute('aria-disabled') === 'true') return;
+    store.updateElements(store.selectedIds, (el) => { el[key] = !el[key]; });
+  });
+};
+toggleFlag('rib-bold', 'bold');
+toggleFlag('rib-italic', 'italic');
+toggleFlag('rib-under', 'underline');
+toggleFlag('rib-strike', 'strikethrough');
+toggleFlag('rib-wrap', 'wordWrap');
+toggleFlag('rib-invert', 'invert');
+
+document.getElementById('rib-bc').addEventListener('change', (e) => {
+  store.updateElements(store.selectedIds, { symbology: e.target.value });
+});
+document.getElementById('rib-stroke').addEventListener('change', (e) => {
+  store.updateElements(store.selectedIds, { strokeWidth: Number.parseFloat(e.target.value) });
+});
+document.getElementById('rib-sharp-badge').addEventListener('click', openQualityDoctorDialog);
+
+// Left Element Insertion Palette
+const insertPos = () => {
+  const d = store.getActiveDoc();
+  return { x: Number((d.width * 0.16).toFixed(1)), y: Number((d.height * 0.25).toFixed(1)) };
+};
+document.getElementById('tool-text').addEventListener('click', () => {
+  const p = insertPos();
+  store.addElement({
+    type: 'text', name: 'Text Block', x: p.x, y: p.y, w: Math.min(30, store.getActiveDoc().width * 0.7), h: 4.5,
+    text: 'Double-click to edit', fontFamily: THERMAL_FONTS[0].id, fontSize: 7.5, bold: true, align: 'left'
+  });
+});
+document.getElementById('tool-barcode').addEventListener('click', () => {
+  const d = store.getActiveDoc();
+  const dpi = Number(store.printSettings.dpi || d.dpi || 203);
+  store.addElement({
+    type: 'barcode', name: 'Code 128', x: Math.max(2, d.width * 0.1), y: Math.max(2, d.height * 0.45),
+    w: Math.min(36, d.width * 0.8), h: Math.min(9, d.height * 0.36),
+    symbology: 'code128', data: '1042600102239', showText: true, textSize: 6.5,
+    moduleWidth: Number(((25.4 / dpi) * 2).toFixed(4)), dotSnapped: true
+  });
+});
+document.getElementById('tool-qr').addEventListener('click', () => {
+  const d = store.getActiveDoc();
+  const size = Math.max(6, Math.min(16, Math.round(Math.min(d.width, d.height) * 0.46)));
+  store.addElement({
+    type: 'qrcode', name: 'QR Code', x: Math.max(2, (d.width - size) / 2), y: Math.max(2, (d.height - size) / 2),
+    w: size, h: size, symbology: 'qrcode', data: 'https://labelforge.app', ecLevel: 'M'
+  });
+});
+document.getElementById('tool-image').addEventListener('click', () => document.getElementById('hidden-img-input').click());
+document.getElementById('tool-symbol').addEventListener('click', openSymbolPickerDialog);
+document.getElementById('tool-date').addEventListener('click', () => {
+  const p = insertPos();
+  store.addElement({
+    type: 'date', name: 'Date / Serial', subMode: 'date', dateFormat: 'DD/MM/YYYY', prefix: 'PKD: ',
+    x: p.x, y: p.y, w: 22, h: 4, fontSize: 6.5, bold: true, align: 'left'
+  });
+});
+document.getElementById('tool-line').addEventListener('click', () => {
+  const d = store.getActiveDoc();
+  store.addElement({
+    type: 'line', name: 'Divider Line', x: 2, y: Number((d.height / 2).toFixed(1)),
+    w: Math.max(10, d.width - 4), h: 1, strokeWidth: 0.35, dashStyle: 'solid', orientation: 'horizontal', color: '#000000'
+  });
+});
+document.getElementById('tool-shape').addEventListener('click', () => {
+  const d = store.getActiveDoc();
+  store.addElement({
+    type: 'shape', name: 'Rounded Box', shapeKind: 'rounded', x: 2, y: 2,
+    w: Math.min(20, d.width - 4), h: Math.min(12, d.height - 4), fill: 'none', strokeColor: '#000000', strokeWidth: 0.35, borderRadius: 1.5
+  });
+});
+document.getElementById('tool-excel').addEventListener('click', openDataStudioDialog);
+document.getElementById('tool-table').addEventListener('click', () => {
+  const d = store.getActiveDoc();
+  store.addElement({
+    type: 'table', name: 'Data Table', x: 2, y: 2,
+    w: Math.min(36, d.width - 4), h: Math.min(12, d.height - 4),
+    fontSize: 5.8, strokeWidth: 0.25, headerInvert: true,
+    cells: [['CODE', 'SIZE', 'QTY'], ['NF C 8A', 'L', '12']]
+  });
+});
+
+// Right Align / Distribute / Layer Rail
+document.querySelectorAll('[data-align]').forEach((b) => {
+  b.addEventListener('click', () => { if (b.getAttribute('aria-disabled') !== 'true') store.alignSelected(b.dataset.align); });
+});
+document.querySelectorAll('[data-dist]').forEach((b) => {
+  b.addEventListener('click', () => { if (b.getAttribute('aria-disabled') !== 'true') store.distributeSelected(b.dataset.dist); });
+});
+document.querySelectorAll('[data-layer]').forEach((b) => {
+  b.addEventListener('click', () => {
+    if (b.getAttribute('aria-disabled') === 'true' || store.selectedIds.length !== 1) return;
+    store.reorderLayer(store.selectedIds[0], b.dataset.layer);
+  });
+});
+
+// Status Bar Zoom & Units
+document.getElementById('st-size').addEventListener('click', openTemplateSettingsDialog);
+document.getElementById('st-unit').addEventListener('click', () => {
+  const order = ['mm', 'in', 'dots'];
+  const cur = store.getActiveDoc().unit || 'mm';
+  const next = order[(order.indexOf(cur) + 1) % order.length];
+  store.updateDoc({ unit: next }, { recordHistory: false });
+  showToast(`Ruler unit switched to ${next}`, 'info', 1400);
+});
+document.getElementById('st-dotgrid').addEventListener('click', () => {
+  store.showDotGrid = !store.showDotGrid;
+  if (store.showDotGrid) store.showGrid = false;
+  store.emit('view');
+  showToast(store.showDotGrid ? 'Showing exact printhead DPI dot grid' : 'DPI dot grid off', 'info', 1500);
+});
+document.getElementById('btn-fit').addEventListener('click', () => canvasCtrl.fitToScreen());
+document.getElementById('btn-zin').addEventListener('click', () => canvasCtrl.setZoom(store.zoom * 1.18));
+document.getElementById('btn-zout').addEventListener('click', () => canvasCtrl.setZoom(store.zoom * 0.85));
+document.getElementById('zoom-slider').addEventListener('input', (e) => canvasCtrl.setZoom(Number(e.target.value) / 100));
+
+// Popover App Menu Actions
+const appMenu = document.getElementById('app-menu');
+appMenu.addEventListener('toggle', ({ newState }) => {
+  document.getElementById('tb-menu').setAttribute('aria-expanded', String(newState === 'open'));
+});
+appMenu.querySelectorAll('[data-menu]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const cmd = btn.dataset.menu;
+    appMenu.hidePopover?.();
+    if (cmd === 'gallery') openGalleryDialog();
+    else if (cmd === 'new-blank') createBlankTab();
+    else if (cmd === 'open') openProjectFile();
+    else if (cmd === 'save') saveProject();
+    else if (cmd === 'import-data') openDataStudioDialog();
+    else if (cmd === 'printers') openPrinterManagerDialog();
+    else if (cmd === 'doctor') openQualityDoctorDialog();
+    else if (cmd === 'shortcuts') openShortcutsDialog();
+    else if (cmd === 'export-png') {
+      const doc = store.getActiveDoc();
+      const dpi = Number(store.printSettings.dpi || doc.dpi || 203);
+      const c = await renderLabelCanvas(doc, { dpi, monochrome: true, ditherMode: 'threshold', threshold: 168 });
+      c.toBlob((b) => { if (b) downloadBlob(b, `${doc.name.replace(/\s+/g, '_')}_${dpi}dpi.png`, 'image/png'); });
+      showToast(`Exported lossless 1-bit PNG (${c.width}×${c.height} px)`, 'good');
+    } else if (cmd === 'reset') {
+      localStorage.removeItem('labelforge-pro-state-v1');
+      store.docs = [createDefaultPBMC()];
+      store.activeDocId = store.docs[0].id;
+      store.selectedIds = [];
+      store.autoFitPending = true;
+      store.emit('doc');
+      showToast('Restored default PBMC NEW L template', 'info');
+    }
+  });
+});
+
+// Hidden File Inputs
+document.getElementById('hidden-img-input').addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const d = store.getActiveDoc();
+    const size = Math.min(d.width, d.height) * 0.55;
+    store.addElement({
+      type: 'image', name: file.name, src: reader.result,
+      x: Math.max(1, (d.width - size) / 2), y: Math.max(1, (d.height - size) / 2),
+      w: size, h: size, fit: 'contain', ditherMode: 'atkinson', threshold: 150, contrast: 15, brightness: 0
+    });
+    showToast(`Inserted "${file.name}" with Atkinson thermal dithering`, 'good');
+  };
+  reader.readAsDataURL(file);
+  e.target.value = '';
+});
+
+document.getElementById('hidden-open-input').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  loadProjectJSON(await file.text());
+  e.target.value = '';
+});
+
+// Global Keyboard Shortcuts
+window.addEventListener('keydown', (e) => {
+  const tag = document.activeElement?.tagName;
+  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(tag);
+  const mod = e.metaKey || e.ctrlKey;
+
+  if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); openPrintPreviewDialog(); return; }
+  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(); return; }
+  if (mod && e.key.toLowerCase() === 't') { e.preventDefault(); openTemplateSettingsDialog(); return; }
+  if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openProjectFile(); return; }
+
+  if (typing) return;
+
+  if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); store.undo(); }
+  else if (mod && e.key.toLowerCase() === 'z' && e.shiftKey) { e.preventDefault(); store.redo(); }
+  else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); store.redo(); }
+  else if (mod && e.key.toLowerCase() === 'c') { e.preventDefault(); if (store.copySelected()) showToast('Copied selection', 'info', 1000); }
+  else if (mod && e.key.toLowerCase() === 'v') { e.preventDefault(); store.pasteClipboard(); }
+  else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); store.duplicateSelected(); }
+  else if (mod && e.key.toLowerCase() === 'a') {
+    e.preventDefault();
+    store.setSelection(store.getActiveDoc().elements.filter((el) => !el.hidden).map((el) => el.id));
+  } else if (mod && e.key === '0') { e.preventDefault(); canvasCtrl.fitToScreen(); }
+  else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); canvasCtrl.setZoom(store.zoom * 1.15); }
+  else if (mod && e.key === '-') { e.preventDefault(); canvasCtrl.setZoom(store.zoom * 0.85); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && store.selectedIds.length) {
+    e.preventDefault();
+    store.deleteSelected();
+  } else if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key) && store.selectedIds.length) {
+    e.preventDefault();
+    const step = e.shiftKey ? 1 : 0.1;
+    const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+    const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+    store.updateElements(store.selectedIds, (el) => {
+      if (el.locked) return;
+      el.x = Number((el.x + dx).toFixed(2));
+      el.y = Number((el.y + dy).toFixed(2));
+    });
+  } else if (e.key === '?') {
+    openShortcutsDialog();
+  }
+});
+
+// Electron Native Menu & OS Printer Discovery
+if (store.isElectron) {
+  window.labelForgeDesktop.onMenuCommand((cmd) => {
+    if (cmd === 'new') createBlankTab();
+    else if (cmd === 'open') openProjectFile();
+    else if (cmd === 'save') saveProject();
+    else if (cmd === 'gallery') openGalleryDialog();
+    else if (cmd === 'import-data') openDataStudioDialog();
+    else if (cmd === 'print') openPrintPreviewDialog();
+    else if (cmd === 'undo') store.undo();
+    else if (cmd === 'redo') store.redo();
+    else if (cmd === 'copy') store.copySelected();
+    else if (cmd === 'paste') store.pasteClipboard();
+    else if (cmd === 'duplicate') store.duplicateSelected();
+    else if (cmd === 'delete') store.deleteSelected();
+    else if (cmd === 'select-all') store.setSelection(store.getActiveDoc().elements.map((e) => e.id));
+    else if (cmd === 'zoom-fit') canvasCtrl.fitToScreen();
+    else if (cmd === 'zoom-in') canvasCtrl.setZoom(store.zoom * 1.15);
+    else if (cmd === 'zoom-out') canvasCtrl.setZoom(store.zoom * 0.85);
+    else if (cmd === 'toggle-mono') { store.previewMono = !store.previewMono; store.emit('view'); }
+    else if (cmd === 'toggle-grid') { store.showGrid = !store.showGrid; store.emit('view'); }
+    else if (cmd === 'template-settings') openTemplateSettingsDialog();
+    else if (cmd === 'open-printers') openPrinterManagerDialog();
+    else if (cmd === 'quality-doctor') openQualityDoctorDialog();
+    else if (cmd === 'shortcuts') openShortcutsDialog();
+  });
+
+  window.labelForgeDesktop.listPrinters().then((found) => {
+    if (found?.length) {
+      store.systemPrinters = found.map((p, idx) => {
+        const det = detectProfileFromName(`${p.name} ${p.description || ''}`);
+        return {
+          id: `os-${idx}-${p.osName}`,
+          osName: p.osName,
+          name: p.name,
+          brand: det.brand,
+          language: det.language,
+          dpi: det.dpi,
+          maxWidthMm: det.maxWidthMm,
+          connection: p.connection,
+          isSimulated: false
+        };
+      });
+      store.emit('printer');
+    }
+  }).catch(() => {});
+}
+
+// Initial Sync
+syncChrome();
+canvasCtrl.fitToScreen();

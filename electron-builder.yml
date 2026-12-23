@@ -1,0 +1,62 @@
+appId: com.labelforge.pro
+productName: LabelForge Pro
+copyright: Copyright © 2026 LabelForge Studio
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+fileAssociations:
+  - ext: lfproj
+    name: LabelForge Pro Project
+    role: Editor
+    icon: build/icon.png
+mac:
+  category: public.app-category.productivity
+  icon: build/icon.png
+  # Enable hardenedRuntime + notarization once signing with an Apple Developer ID cert
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
+dmg:
+  title: LabelForge Pro ${version}
+  contents:
+    - x: 130
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
+win:
+  icon: build/icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+        - arm64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: LabelForge Pro
+linux:
+  icon: build/icon.png
+  category: Office
+  target:
+    - AppImage
+    - deb
