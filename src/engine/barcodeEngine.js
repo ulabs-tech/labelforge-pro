@@ -6,6 +6,7 @@
 
 import bwipjs from 'bwip-js';
 import { snapBarcodeModuleMm } from './units.js';
+import { hotCache } from '../state/persistence.js';
 
 export const BARCODE_SYMBOLOGIES = [
   { id: 'code128', label: 'Code 128', zpl: 'BC', tspl: '128', kind: '1d', sample: '1042600102239' },
@@ -23,14 +24,11 @@ export const BARCODE_SYMBOLOGIES = [
 ];
 
 export const BARCODE_2D_SYMBOLOGIES = [
-  { id: 'qrcode', label: 'QR Code', kind: '2d', sample: 'https://labelforge.app/1042600102239' },
+  { id: 'qrcode', label: 'QR Code', kind: '2d', sample: 'https://tagmint.app/1042600102239' },
   { id: 'datamatrix', label: 'DataMatrix', kind: '2d', sample: 'PBMC-1042600102239' },
   { id: 'pdf417', label: 'PDF417', kind: '2d', sample: 'PBMC|DOKRA|3310.00|1042600102239' },
   { id: 'azteccode', label: 'Aztec Code', kind: '2d', sample: '1042600102239' }
 ];
-
-const svgCache = new Map();
-const MAX_CACHE = 240;
 
 function sanitizeCacheKey(opts) {
   return JSON.stringify(opts);
@@ -88,18 +86,15 @@ export function generateBarcodeSVG(opts) {
   }
 
   const key = sanitizeCacheKey(bwipOpts);
-  if (svgCache.has(key)) return svgCache.get(key);
+  const cached = hotCache.barcodes.get(key);
+  if (cached) return cached;
 
   try {
     let svg = bwipjs.toSVG(bwipOpts);
     // Force crisp non-anti-aliased vector bar rendering
     svg = svg.replace('<svg ', '<svg shape-rendering="crispEdges" preserveAspectRatio="none" ');
     const result = { ok: true, svg };
-    if (svgCache.size > MAX_CACHE) {
-      const oldest = svgCache.keys().next().value;
-      svgCache.delete(oldest);
-    }
-    svgCache.set(key, result);
+    hotCache.barcodes.set(key, result);
     return result;
   } catch (err) {
     return {

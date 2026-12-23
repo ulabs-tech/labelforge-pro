@@ -9,20 +9,20 @@ import { binarizeImageData, bitsToImageData } from './dither.js';
 import { renderBarcodeToCanvas } from './barcodeEngine.js';
 import { resolveElementValue } from './variableResolver.js';
 import { getSymbolById } from '../data/icons.js';
-
-const imageCache = new Map();
+import { hotCache } from '../state/persistence.js';
 
 /**
- * Preload an image or inline SVG data URL into an HTMLImageElement.
+ * Preload an image or inline SVG data URL into an HTMLImageElement via bounded LRU cache.
  */
 function loadImage(src) {
   if (!src) return Promise.resolve(null);
-  if (imageCache.has(src)) return Promise.resolve(imageCache.get(src));
+  const cached = hotCache.images.get(src);
+  if (cached) return Promise.resolve(cached);
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      imageCache.set(src, img);
+      hotCache.images.set(src, img);
       resolve(img);
     };
     img.onerror = () => resolve(null);
@@ -482,7 +482,7 @@ export async function renderCalibrationCanvas(template, settings = {}) {
     ...template,
     elements: [
       { id: 'cal-border', type: 'shape', shapeKind: 'rect', x: 0.5, y: 0.5, w: template.width - 1, h: template.height - 1, fill: 'none', strokeColor: '#000', strokeWidth: 0.25 },
-      { id: 'cal-title', type: 'text', x: 2, y: 1.5, w: template.width - 4, h: 4, text: `LABELFORGE CAL • ${dpi} DPI`, fontSize: 6.5, bold: true, align: 'left' },
+      { id: 'cal-title', type: 'text', x: 2, y: 1.5, w: template.width - 4, h: 4, text: `TAGMINT CAL • ${dpi} DPI`, fontSize: 6.5, bold: true, align: 'left' },
       { id: 'cal-sub', type: 'text', x: 2, y: 5.5, w: template.width - 4, h: 3.5, text: `${template.width}x${template.height}mm • ${template.columns || 1}-up • Gap ${template.colSpacing || 0}mm`, fontSize: 5.2, align: 'left' },
       { id: 'cal-line', type: 'line', x: 2, y: 9.2, w: template.width - 4, h: 0.5, strokeWidth: 0.3, orientation: 'horizontal' },
       { id: 'cal-bc', type: 'barcode', x: 3, y: Math.min(10.5, template.height * 0.42), w: template.width - 6, h: Math.min(9.5, template.height * 0.38), symbology: 'code128', data: 'CAL-2026-OK', showText: true, textSize: 6, moduleWidth: (25.4 / dpi) * 2 },

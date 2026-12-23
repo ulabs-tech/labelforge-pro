@@ -1,4 +1,4 @@
-name: Build macOS & Windows Installers
+name: Build & Release Tagmint (macOS & Windows)
 
 on:
   push:
@@ -9,27 +9,28 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: build-desktop-${{ github.ref }}
+  group: tagmint-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-14
             cmd: npm run build:mac
-            artifact_name: LabelForge-Pro-macOS
+            artifact_name: Tagmint-macOS
             artifact_glob: |
               release/*.dmg
               release/*.zip
           - os: windows-latest
             cmd: npm run build:win
-            artifact_name: LabelForge-Pro-Windows
+            artifact_name: Tagmint-Windows
             artifact_glob: |
               release/*.exe
     runs-on: ${{ matrix.os }}
@@ -41,9 +42,9 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
-      - name: Verify print engine
+      - name: Verify Tagmint print & .tmint engines
         run: npm run test:engine
-      - name: Build desktop installer
+      - name: Build desktop installers
         run: ${{ matrix.cmd }}
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -53,3 +54,38 @@ jobs:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.artifact_glob }}
           if-no-files-found: error
+
+  release:
+    needs: build
+    if: ${{ always() && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: List assets to publish
+        run: ls -lh release-assets || true
+      - name: Publish Tagmint v1.0.0 Main Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          FILES=(release-assets/*.exe release-assets/*.dmg release-assets/*.zip)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "No installer artifacts produced."
+            exit 1
+          fi
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then TAG="v1.0.0"; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --title "Tagmint ${TAG} — Barcode Label Print (macOS & Windows)" \
+              --notes "Official **Tagmint** desktop release with native ultra-sharp thermal engines (ZPL II, TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL), exact-mm PDF, portable **\`.tmint\`** template bundles (SHA-256 verified), and persistent app memory." \
+              --latest
+          fi

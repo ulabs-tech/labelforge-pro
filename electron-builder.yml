@@ -1,6 +1,6 @@
-appId: com.labelforge.pro
-productName: LabelForge Pro
-copyright: Copyright © 2026 LabelForge Studio
+appId: com.tagmint.app
+productName: Tagmint
+copyright: Copyright © 2026 Tagmint
 directories:
   output: release
   buildResources: build
@@ -9,16 +9,18 @@ files:
   - electron/**/*
   - package.json
 fileAssociations:
-  - ext: lfproj
-    name: LabelForge Pro Project
+  - ext: tmint
+    name: Tagmint Template Bundle
+    description: Portable Tagmint barcode label template with assets, printer profile, and batch data
     role: Editor
     icon: build/icon.png
+    mimeType: application/vnd.tagmint.template+json
 mac:
   category: public.app-category.productivity
   icon: build/icon.png
-  # Enable hardenedRuntime + notarization once signing with an Apple Developer ID cert
   hardenedRuntime: false
   gatekeeperAssess: false
+  artifactName: Tagmint-${version}-mac-${arch}.${ext}
   target:
     - target: dmg
       arch:
@@ -29,7 +31,7 @@ mac:
         - arm64
         - x64
 dmg:
-  title: LabelForge Pro ${version}
+  title: Tagmint ${version}
   contents:
     - x: 130
       y: 220
@@ -39,6 +41,7 @@ dmg:
       path: /Applications
 win:
   icon: build/icon.png
+  artifactName: Tagmint-${version}-win-${arch}.${ext}
   target:
     - target: nsis
       arch:
@@ -53,7 +56,8 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: LabelForge Pro
+  shortcutName: Tagmint
+  artifactName: Tagmint-Setup-${version}-win.${ext}
 linux:
   icon: build/icon.png
   category: Office

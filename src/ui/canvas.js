@@ -161,10 +161,10 @@ export class LabelCanvasController {
       const step = this.pxPerMm() * (doc.width >= 80 ? 5 : 2);
       const major = step * 5;
       this.gridOverlay.style.backgroundImage = `
-        linear-gradient(to right, rgba(29,92,229,0.09) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(29,92,229,0.09) 1px, transparent 1px),
-        linear-gradient(to right, rgba(29,92,229,0.18) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(29,92,229,0.18) 1px, transparent 1px)
+        linear-gradient(to right, rgba(35,150,96,0.09) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(35,150,96,0.09) 1px, transparent 1px),
+        linear-gradient(to right, rgba(35,150,96,0.18) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(35,150,96,0.18) 1px, transparent 1px)
       `;
       this.gridOverlay.style.backgroundSize = `${step}px ${step}px, ${step}px ${step}px, ${major}px ${major}px, ${major}px ${major}px`;
     } else if (store.showDotGrid) {
@@ -270,14 +270,14 @@ export class LabelCanvasController {
 
       // Highlight label span softly
       const spanLen = isHorizontal ? doc.width * scale : doc.height * scale;
-      ctx.fillStyle = 'rgba(29,92,229,0.12)';
+      ctx.fillStyle = 'rgba(35,150,96,0.12)';
       if (isHorizontal) ctx.fillRect(panPx, h - 3, spanLen, 3);
       else ctx.fillRect(w - 3, panPx, 3, spanLen);
 
       // Cursor hairline
       if (cursorMm) {
         const cp = (isHorizontal ? cursorMm.x : cursorMm.y) * scale + panPx;
-        ctx.strokeStyle = '#1d5ce5';
+        ctx.strokeStyle = '#239660';
         ctx.lineWidth = 1.2;
         ctx.beginPath();
         if (isHorizontal) { ctx.moveTo(cp, 0); ctx.lineTo(cp, h); }

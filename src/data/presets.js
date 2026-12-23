@@ -459,7 +459,7 @@ export const TEMPLATE_GALLERY = [
         { id: makeId(), type: 'shape', shapeKind: 'rect', x: 0.8, y: 0.8, w: 38.4, h: 18.4, fill: 'none', strokeColor: '#000', strokeWidth: 0.35 },
         { id: makeId(), type: 'qrcode', name: 'Asset QR', x: 2.4, y: 2.5, w: 15, h: 15, symbology: 'qrcode', data: 'ASSET-IND-2026-0042', ecLevel: 'Q' },
         { id: makeId(), type: 'text', name: 'Header', x: 19, y: 2.5, w: 19, h: 3.5, text: 'PROPERTY OF', fontSize: 5.2, bold: true },
-        { id: makeId(), type: 'text', name: 'Company', x: 19, y: 6.2, w: 19, h: 4, text: 'LABELFORGE IT', fontSize: 6.4, bold: true },
+        { id: makeId(), type: 'text', name: 'Company', x: 19, y: 6.2, w: 19, h: 4, text: 'TAGMINT IT', fontSize: 6.4, bold: true },
         { id: makeId(), type: 'date', name: 'Asset Serial', x: 19, y: 11.2, w: 19, h: 4, subMode: 'serial', prefix: 'AST-', serialStart: 1001, serialStep: 1, serialPad: 4, fontSize: 6.8, bold: true },
         { id: makeId(), type: 'text', name: 'Note', x: 19, y: 15.2, w: 19, h: 2.8, text: 'DO NOT REMOVE', fontSize: 4.5, bold: true }
       ]

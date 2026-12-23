@@ -12,6 +12,35 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
 
 let mainWindow = null;
+let pendingOpenPath = null;
+
+function extractTmintArg(argv) {
+  return (argv || []).find((a) => typeof a === 'string' && /\.(tmint|lfproj)$/i.test(a)) || null;
+}
+
+function getMemoryPaths() {
+  const dir = app.getPath('userData');
+  return {
+    dir,
+    main: path.join(dir, 'tagmint-memory.json'),
+    tmp: path.join(dir, 'tagmint-memory.json.tmp'),
+    bak: path.join(dir, 'tagmint-memory.json.bak')
+  };
+}
+
+async function deliverOpenFile(filePath) {
+  if (!filePath) return;
+  try {
+    const content = await fs.readFile(filePath, 'utf8');
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('tmint:opened', { filePath, content });
+    } else {
+      pendingOpenPath = filePath;
+    }
+  } catch {
+    // Ignore unreadable paths
+  }
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -19,8 +48,8 @@ function createWindow() {
     height: 900,
     minWidth: 1080,
     minHeight: 680,
-    title: 'LabelForge Pro',
-    backgroundColor: '#e8eaed',
+    title: 'Tagmint — Barcode Label Print',
+    backgroundColor: '#e4eae8',
     show: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     webPreferences: {
@@ -33,6 +62,11 @@ function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+    if (pendingOpenPath) {
+      const target = pendingOpenPath;
+      pendingOpenPath = null;
+      deliverOpenFile(target);
+    }
   });
 
   if (isDev) {
@@ -53,15 +87,15 @@ function buildNativeMenu() {
 
   const template = [
     ...(process.platform === 'darwin' ? [{
-      label: app.name,
+      label: 'Tagmint',
       submenu: [
-        { role: 'about' },
+        { label: 'About Tagmint', click: () => sendCmd('about') },
         { type: 'separator' },
         { label: 'Printers & Calibration…', accelerator: 'CmdOrCtrl+,', click: () => sendCmd('open-printers') },
+        { label: 'App Memory & Cache…', click: () => sendCmd('open-memory') },
         { type: 'separator' },
         { role: 'hide' },
         { role: 'hideOthers' },
-        { type: 'separator' },
         { role: 'quit' }
       ]
     }] : []),
@@ -69,10 +103,10 @@ function buildNativeMenu() {
       label: 'File',
       submenu: [
         { label: 'New Blank Label', accelerator: 'CmdOrCtrl+N', click: () => sendCmd('new') },
-        { label: 'Open Project (.lfproj)…', accelerator: 'CmdOrCtrl+O', click: () => sendCmd('open') },
-        { label: 'Save Project', accelerator: 'CmdOrCtrl+S', click: () => sendCmd('save') },
+        { label: 'Open .tmint Template…', accelerator: 'CmdOrCtrl+O', click: () => sendCmd('open') },
+        { label: 'Export .tmint Package…', accelerator: 'CmdOrCtrl+S', click: () => sendCmd('save') },
         { type: 'separator' },
-        { label: 'Template Gallery…', click: () => sendCmd('gallery') },
+        { label: 'Template Gallery & Library…', click: () => sendCmd('gallery') },
         { label: 'Import Excel / CSV…', click: () => sendCmd('import-data') },
         { type: 'separator' },
         { label: 'Print Preview & Send…', accelerator: 'CmdOrCtrl+P', click: () => sendCmd('print') },
@@ -111,12 +145,14 @@ function buildNativeMenu() {
       submenu: [
         { label: 'Template Settings…', accelerator: 'CmdOrCtrl+T', click: () => sendCmd('template-settings') },
         { label: 'Printer Manager…', click: () => sendCmd('open-printers') },
-        { label: 'Print Quality Doctor…', click: () => sendCmd('quality-doctor') }
+        { label: 'Print Quality Doctor…', click: () => sendCmd('quality-doctor') },
+        { label: 'App Memory & Cache…', click: () => sendCmd('open-memory') }
       ]
     },
     {
       label: 'Help',
       submenu: [
+        { label: 'About Tagmint', click: () => sendCmd('about') },
         { label: 'Keyboard Shortcuts', click: () => sendCmd('shortcuts') }
       ]
     }
@@ -125,9 +161,6 @@ function buildNativeMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-/**
- * Discover OS printers on macOS, Windows, and Linux.
- */
 async function discoverSystemPrinters() {
   const results = [];
   try {
@@ -144,7 +177,7 @@ async function discoverSystemPrinters() {
       }
     }
   } catch {
-    // Continue to OS-native probes
+    // Fallback to OS probes
   }
 
   if (results.length === 0) {
@@ -179,15 +212,12 @@ async function discoverSystemPrinters() {
         }
       }
     } catch {
-      // No local CUPS/spooler printers found
+      // No OS printers detected
     }
   }
   return results;
 }
 
-/**
- * Send raw thermal bytes over direct TCP port 9100 (Zebra/TSC/Sato/Godex/Honeywell LAN).
- */
 function sendRawTcp({ host, port = 9100, data }) {
   return new Promise((resolve, reject) => {
     const socket = new net.Socket();
@@ -212,9 +242,6 @@ function sendRawTcp({ host, port = 9100, data }) {
   });
 }
 
-/**
- * Send raw bytes to a Windows printer queue via WinSpool P/Invoke (zero native addons needed!).
- */
 async function sendRawWindows(printerName, tmpFilePath) {
   const safeName = printerName.replace(/'/g, "''");
   const safePath = tmpFilePath.replace(/'/g, "''");
@@ -248,7 +275,7 @@ public class RawPrinterHelper {
     byte[] bytes = File.ReadAllBytes(filePath);
     IntPtr hPrinter;
     if (!OpenPrinter(printerName, out hPrinter, IntPtr.Zero)) throw new Exception("OpenPrinter failed: " + Marshal.GetLastWin32Error());
-    var di = new DOCINFOA { pDocName = "LabelForge Pro RAW", pDataType = "RAW" };
+    var di = new DOCINFOA { pDocName = "Tagmint RAW Print", pDataType = "RAW" };
     try {
       if (!StartDocPrinter(hPrinter, 1, di)) throw new Exception("StartDocPrinter failed");
       if (!StartPagePrinter(hPrinter)) throw new Exception("StartPagePrinter failed");
@@ -272,11 +299,8 @@ Add-Type -TypeDefinition $code
   return { bytesSent: Number(stdout.trim()) || 0, target: printerName };
 }
 
-/**
- * Send raw thermal bytes to an OS printer queue via CUPS (macOS/Linux) or WinSpool (Windows).
- */
 async function sendRawOs({ printerName, data }) {
-  const tmpFile = path.join(os.tmpdir(), `labelforge-job-${Date.now()}.bin`);
+  const tmpFile = path.join(os.tmpdir(), `tagmint-job-${Date.now()}.bin`);
   const buf = Buffer.from(data);
   await fs.writeFile(tmpFile, buf);
   try {
@@ -294,9 +318,7 @@ async function sendRawOs({ printerName, data }) {
 ipcMain.handle('printers:list', () => discoverSystemPrinters());
 
 ipcMain.handle('printers:sendRaw', async (_ev, payload) => {
-  if (payload?.host) {
-    return sendRawTcp(payload);
-  }
+  if (payload?.host) return sendRawTcp(payload);
   if (!payload?.printerName) throw new Error('Missing printer name or IP host');
   return sendRawOs(payload);
 });
@@ -312,26 +334,60 @@ ipcMain.handle('printers:testTcp', (_ev, { host, port = 9100 }) => {
   });
 });
 
-ipcMain.handle('file:saveProject', async (_ev, { content, defaultName }) => {
+ipcMain.handle('file:saveTmint', async (_ev, { content, defaultName }) => {
   const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Save LabelForge Project',
-    defaultPath: defaultName || 'label.lfproj',
-    filters: [{ name: 'LabelForge Project', extensions: ['lfproj', 'json'] }]
+    title: 'Export Tagmint Template (.tmint)',
+    defaultPath: defaultName || 'label.tmint',
+    filters: [
+      { name: 'Tagmint Template Bundle (.tmint)', extensions: ['tmint'] },
+      { name: 'JSON', extensions: ['json'] }
+    ]
   });
   if (canceled || !filePath) return { saved: false };
   await fs.writeFile(filePath, content, 'utf8');
   return { saved: true, filePath };
 });
 
-ipcMain.handle('file:openProject', async () => {
+ipcMain.handle('file:openTmint', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Open LabelForge Project',
-    filters: [{ name: 'LabelForge Project', extensions: ['lfproj', 'json'] }],
+    title: 'Import Tagmint Template (.tmint)',
+    filters: [
+      { name: 'Tagmint Templates (.tmint)', extensions: ['tmint', 'lfproj', 'json'] }
+    ],
     properties: ['openFile']
   });
   if (canceled || !filePaths?.[0]) return { canceled: true };
   const content = await fs.readFile(filePaths[0], 'utf8');
   return { canceled: false, filePath: filePaths[0], content };
+});
+
+// Atomic Persistent App Memory Disk Store (.tmp -> rename + .bak recovery)
+ipcMain.handle('memory:save', async (_ev, payload) => {
+  const paths = getMemoryPaths();
+  await fs.mkdir(paths.dir, { recursive: true });
+  const serialized = JSON.stringify({ ...payload, savedAt: new Date().toISOString() });
+  try {
+    await fs.copyFile(paths.main, paths.bak);
+  } catch {
+    // First save has no existing file
+  }
+  await fs.writeFile(paths.tmp, serialized, 'utf8');
+  await fs.rename(paths.tmp, paths.main);
+  return { ok: true, filePath: paths.main };
+});
+
+ipcMain.handle('memory:load', async () => {
+  const paths = getMemoryPaths();
+  for (const candidate of [paths.main, paths.bak]) {
+    try {
+      const raw = await fs.readFile(candidate, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed?.docs?.length) return parsed;
+    } catch {
+      // Try backup
+    }
+  }
+  return null;
 });
 
 ipcMain.handle('app:platform', () => ({
@@ -340,11 +396,22 @@ ipcMain.handle('app:platform', () => ({
   version: app.getVersion()
 }));
 
+// macOS double-click .tmint association
+app.on('open-file', (event, filePath) => {
+  event.preventDefault();
+  deliverOpenFile(filePath);
+});
+
+const initialFile = extractTmintArg(process.argv);
+if (initialFile) pendingOpenPath = initialFile;
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_ev, argv) => {
+    const fileArg = extractTmintArg(argv);
+    if (fileArg) deliverOpenFile(fileArg);
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();

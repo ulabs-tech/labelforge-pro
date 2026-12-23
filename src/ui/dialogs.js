@@ -1,12 +1,13 @@
 /**
- * Native accessible <dialog> modals for LabelForge Pro:
+ * Native accessible <dialog> modals for Tagmint — Barcode Label Print:
  * - Template Setting (with live CAD dimensional liner diagram)
  * - Printing Preview & Raw Spooler (with multi-column preview, pagination & 4× dot loupe)
  * - Print Quality Doctor ("Printed text is fuzzy?" auto-optimizer)
  * - Batch Data Studio (Excel .xlsx / .xls / .csv / TSV import + column binding)
- * - Template Gallery (live rendered thumbnails)
- * - Universal Printer Manager (OS discovery + TCP:9100 network printers + all brands)
- * - Vector Symbol Picker & Raw Command Viewer & Shortcuts
+ * - Template Gallery + Persistent Saved Templates Library
+ * - .tmint Portable Template / Workspace Exporter & Importer
+ * - Persistent App Memory & Performance Cache Manager
+ * - Universal Printer Manager, Symbol Picker, Raw Command Viewer, About & Shortcuts
  */
 
 import * as XLSX from 'xlsx';
@@ -19,6 +20,8 @@ import { renderThermalRowCanvas, renderLabelCanvas, renderCalibrationCanvas } fr
 import { compilePrinterStream, generateExactPDF, downloadBlob } from '../engine/commandGenerators.js';
 import { analyzePrintQuality, buildAutoOptimizePatch } from '../engine/qualityDoctor.js';
 import { parseDelimitedText } from '../engine/variableResolver.js';
+import { exportTmintPackage, saveTmintFile } from '../engine/tmintFormat.js';
+import { memoryDB, hotCache } from '../state/persistence.js';
 import { mmToDotsInt, formatMeasure, snapBarcodeModuleMm } from '../engine/units.js';
 
 function esc(v) {
@@ -41,7 +44,10 @@ function createModal({ id, title, className = '', bodyHtml, closedBy = 'any', on
   dlg.setAttribute('closedby', closedBy);
   dlg.innerHTML = `
     <div class="dlg-header">
-      <h1 id="${id}-title">${esc(title)}</h1>
+      <div class="dlg-brand-badge">
+        <img src="./tagmint-mark.svg" alt="" class="dlg-brand-leaf" />
+        <h1 id="${id}-title">${esc(title)}</h1>
+      </div>
       <button type="button" class="dlg-close" data-close aria-label="Close dialog">${UI_ICONS.close}</button>
     </div>
     ${bodyHtml}
@@ -236,18 +242,18 @@ export function openTemplateSettingsDialog() {
     let rects = '';
     for (let c = 0; c < showCols; c++) {
       const rx = padL + c * (lw + gap);
-      rects += `<rect x="${rx}" y="${padT}" width="${lw}" height="${lh}" rx="${rad}" fill="#ffffff" stroke="#d5e5f2" stroke-width="1"/>`;
+      rects += `<rect x="${rx}" y="${padT}" width="${lw}" height="${lh}" rx="${rad}" fill="#ffffff" stroke="#cfe6dc" stroke-width="1"/>`;
       if (c === 1 && draft.colSpacing > 0) {
         const gx1 = padL + lw;
         const gx2 = gx1 + gap;
-        rects += `<line x1="${gx1}" y1="${padT - 12}" x2="${gx2}" y2="${padT - 12}" stroke="#1d5ce5" stroke-width="1"/>`;
-        rects += `<text x="${(gx1 + gx2) / 2}" y="${padT - 16}" text-anchor="middle" font-size="10" fill="#1d5ce5" font-family="JetBrains Mono,monospace">${draft.colSpacing}</text>`;
+        rects += `<line x1="${gx1}" y1="${padT - 12}" x2="${gx2}" y2="${padT - 12}" stroke="#239660" stroke-width="1"/>`;
+        rects += `<text x="${(gx1 + gx2) / 2}" y="${padT - 16}" text-anchor="middle" font-size="10" fill="#239660" font-family="JetBrains Mono,monospace">${draft.colSpacing}</text>`;
       }
     }
 
     diagram.innerHTML = `
       <svg viewBox="0 0 ${svgW} ${svgH}" style="width:100%;max-height:300px;">
-        <rect x="${padL - 4}" y="${padT - 4}" width="${previewWmm * scale + 8}" height="${lh + 8}" rx="4" fill="#dff2ff"/>
+        <rect x="${padL - 4}" y="${padT - 4}" width="${previewWmm * scale + 8}" height="${lh + 8}" rx="4" fill="#dff2ec"/>
         ${rects}
         <line x1="${padL}" y1="${padT - 12}" x2="${padL + lw}" y2="${padT - 12}" stroke="#64748b" stroke-width="1"/>
         <line x1="${padL}" y1="${padT - 16}" x2="${padL}" y2="${padT - 2}" stroke="#64748b" stroke-width="0.9"/>
@@ -849,6 +855,7 @@ export function openPrintPreviewDialog() {
           data: pkg.bytes
         });
         showToast(`Sent ${res.bytesSent} raw ${localCfg.printMode.toUpperCase()} bytes to ${res.target}!`, 'good', 3500);
+        store.recordPrintJob({ templateName: doc.name, printerName: printer.name, mode: localCfg.printMode, dpi: localCfg.dpi, labels: job.totalLabels, bytes: res.bytesSent });
         dlg.close('printed');
       } catch (err) {
         showToast(`Print failed: ${err.message}`, 'bad', 4000);
@@ -859,6 +866,7 @@ export function openPrintPreviewDialog() {
     // Browser preview fallback: download ready-to-print raw thermal command file
     downloadBlob(pkg.bytes, `${doc.name.replace(/\s+/g, '_')}_${localCfg.dpi}dpi.${pkg.ext}`, pkg.mime);
     showToast(`Downloaded razor-sharp ${localCfg.printMode.toUpperCase()} job (${pkg.bytes.length} bytes, ${job.totalLabels} labels)`, 'good', 3600);
+    store.recordPrintJob({ templateName: doc.name, printerName: printer.name, mode: localCfg.printMode, dpi: localCfg.dpi, labels: job.totalLabels, bytes: pkg.bytes.length });
   });
 
   renderPreview();
@@ -1126,26 +1134,108 @@ export function openDataStudioDialog() {
 /* ───────────────────────── 5. TEMPLATE GALLERY ───────────────────────── */
 
 export function openGalleryDialog() {
+  const savedLib = store.library || [];
   const dlg = createModal({
     id: 'dlg-gallery',
-    title: 'Template Gallery — Ready-to-Print Presets',
+    title: 'Template Gallery & Saved Library',
     bodyHtml: `
       <div class="dlg-body">
-        <div class="gallery-grid" id="gallery-grid">
-          ${TEMPLATE_GALLERY.map((g, idx) => {
-            const tpl = g.factory();
-            return `
-              <button type="button" class="gallery-card" data-gal="${idx}">
-                <div class="gallery-thumb" id="gal-thumb-${idx}"></div>
-                <div class="gallery-card-title">${esc(tpl.name)}</div>
-                <div class="gallery-card-meta">${tpl.width}×${tpl.height} mm • ${tpl.columns || 1}-up • ${tpl.dpi} DPI</div>
-                <div style="font-size:11.5px;color:var(--text-secondary);">${esc(g.desc)}</div>
-              </button>
-            `;
-          }).join('')}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:10px;">
+          <div style="font-size:12px;">
+            <strong>Save current label to Tagmint Memory</strong> — instant 1-click reuse across restarts.
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-sm" id="gal-export-tmint">Export .tmint</button>
+            <button type="button" class="btn btn-primary btn-sm" id="gal-save-lib">Save Current</button>
+          </div>
+        </div>
+
+        ${savedLib.length ? `
+          <div>
+            <div class="gallery-section-title">Saved in App Memory (${savedLib.length})</div>
+            <div class="gallery-grid" id="saved-lib-grid">
+              ${savedLib.map((item) => `
+                <div class="gallery-card" style="cursor:default;">
+                  <div class="gallery-thumb" id="lib-thumb-${esc(item.id)}"></div>
+                  <div class="gallery-card-title">${esc(item.name)}</div>
+                  <div class="gallery-card-meta">${item.width}×${item.height} mm • ${item.columns || 1}-up • ${item.dpi} DPI</div>
+                  <div style="display:flex;gap:5px;margin-top:auto;">
+                    <button type="button" class="btn btn-primary btn-sm" data-open-lib="${esc(item.id)}" style="flex:1;">Open</button>
+                    <button type="button" class="btn btn-sm" data-exp-lib="${esc(item.id)}" title="Export as .tmint">.tmint</button>
+                    <button type="button" class="btn btn-sm btn-danger" data-del-lib="${esc(item.id)}" title="Remove">✕</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <div>
+          <div class="gallery-section-title">Built-In Presets (${TEMPLATE_GALLERY.length})</div>
+          <div class="gallery-grid" id="gallery-grid">
+            ${TEMPLATE_GALLERY.map((g, idx) => {
+              const tpl = g.factory();
+              return `
+                <button type="button" class="gallery-card" data-gal="${idx}">
+                  <div class="gallery-thumb" id="gal-thumb-${idx}"></div>
+                  <div class="gallery-card-title">${esc(tpl.name)}</div>
+                  <div class="gallery-card-meta">${tpl.width}×${tpl.height} mm • ${tpl.columns || 1}-up • ${tpl.dpi} DPI</div>
+                  <div style="font-size:11.5px;color:var(--text-secondary);">${esc(g.desc)}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
         </div>
       </div>
     `
+  });
+
+  dlg.querySelector('#gal-save-lib')?.addEventListener('click', async () => {
+    const saved = await store.saveActiveToLibrary();
+    showToast(`Saved "${saved.name}" to persistent Tagmint memory`, 'good');
+    dlg.close();
+    openGalleryDialog();
+  });
+
+  dlg.querySelector('#gal-export-tmint')?.addEventListener('click', () => {
+    dlg.close();
+    openTmintExportDialog();
+  });
+
+  savedLib.forEach(async (item) => {
+    const holder = dlg.querySelector(`#lib-thumb-${CSS.escape(item.id)}`);
+    if (!holder || !item.doc) return;
+    const c = await renderLabelCanvas(item.doc, { dpi: 152, clipRounded: true });
+    holder.appendChild(c);
+  });
+
+  dlg.querySelectorAll('[data-open-lib]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = savedLib.find((x) => x.id === btn.dataset.openLib);
+      if (item?.doc) {
+        store.addDoc(item.doc);
+        showToast(`Opened "${item.name}" from App Memory`, 'good');
+        dlg.close();
+      }
+    });
+  });
+
+  dlg.querySelectorAll('[data-exp-lib]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const item = savedLib.find((x) => x.id === btn.dataset.expLib);
+      if (!item?.doc) return;
+      const pkg = await exportTmintPackage({ templates: [item.doc], name: item.name, printSettings: store.printSettings, printerProfile: store.getActivePrinter() });
+      await saveTmintFile(pkg, store.desktop);
+      showToast(`Exported ${pkg.filename}`, 'good');
+    });
+  });
+
+  dlg.querySelectorAll('[data-del-lib]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await store.deleteFromLibrary(btn.dataset.delLib);
+      dlg.close();
+      openGalleryDialog();
+    });
   });
 
   TEMPLATE_GALLERY.forEach(async (g, idx) => {
@@ -1367,6 +1457,231 @@ export function openShortcutsDialog() {
               <tr><td>Off-Canvas Parking</td><td>Drag any tag outside white label to park (never printed)</td></tr>
             </tbody>
           </table>
+        </div>
+      </div>
+    `
+  });
+}
+
+/* ───────────────────────── 8. .TMINT EXPORT & IMPORT ───────────────────────── */
+
+export function openTmintExportDialog() {
+  const doc = store.getActiveDoc();
+  const hasData = store.dataset.rows.length > 0;
+  const multiTabs = store.docs.length > 1;
+
+  const dlg = createModal({
+    id: 'dlg-tmint',
+    title: 'Export .tmint Template Package',
+    className: 'dialog-narrow',
+    bodyHtml: `
+      <div class="dlg-body">
+        <div style="display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:10px;background:var(--accent-soft);border:1px solid var(--accent-border);">
+          <img src="./tmint-badge.svg" alt=".tmint format" style="height:34px;flex-shrink:0;" />
+          <div style="font-size:12px;color:var(--text-secondary);">
+            <strong>Portable, checksum-verified Tagmint format.</strong> Stores layout, embedded logos/images, printer calibration, and batch rows in a single file you can share or double-click to open on macOS &amp; Windows.
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="tmint-name">Package Name</label>
+          <input id="tmint-name" type="text" value="${esc(doc.name)}" />
+        </div>
+
+        <div class="tmint-opt-card">
+          <div style="font-weight:650;font-size:12px;">Package Contents</div>
+          ${multiTabs ? `<label class="tb-check"><input type="checkbox" id="tmint-all" /> Export all ${store.docs.length} open tabs as a Workspace bundle</label>` : ''}
+          <label class="tb-check"><input type="checkbox" id="tmint-settings" checked /> Include print settings (${store.printSettings.dpi} DPI • ${store.printSettings.printMode.toUpperCase()} • Darkness ${store.printSettings.darkness})</label>
+          <label class="tb-check"><input type="checkbox" id="tmint-printer" checked /> Include active printer profile (${esc(store.getActivePrinter().name)})</label>
+          <label class="tb-check"><input type="checkbox" id="tmint-data" ${hasData ? 'checked' : 'disabled'} /> Include linked batch data (${hasData ? `${store.dataset.rows.length} rows from ${esc(store.dataset.fileName)}` : 'no dataset loaded'})</label>
+        </div>
+
+        <div style="font-size:11px;color:var(--text-muted);" class="status-mono">
+          Header: TMINT1 • Integrity: SHA-256 • Deduplicated asset table
+        </div>
+      </div>
+      <div class="dlg-footer">
+        <button type="button" class="btn" id="tmint-save-lib">Also Save to App Memory</button>
+        <button type="button" class="btn btn-primary" id="tmint-export-go">${UI_ICONS.download} Export .tmint File</button>
+      </div>
+    `
+  });
+
+  dlg.querySelector('#tmint-save-lib').addEventListener('click', async () => {
+    const name = dlg.querySelector('#tmint-name').value.trim() || doc.name;
+    await store.saveActiveToLibrary(name);
+    showToast(`Saved "${name}" to persistent App Memory`, 'good');
+  });
+
+  dlg.querySelector('#tmint-export-go').addEventListener('click', async () => {
+    const name = dlg.querySelector('#tmint-name').value.trim() || doc.name;
+    const allTabs = Boolean(dlg.querySelector('#tmint-all')?.checked);
+    const includePrintSettings = dlg.querySelector('#tmint-settings').checked;
+    const includePrinter = dlg.querySelector('#tmint-printer').checked;
+    const includeDataset = Boolean(dlg.querySelector('#tmint-data').checked && hasData);
+
+    const pkg = await exportTmintPackage({
+      templates: allTabs ? store.docs : [doc],
+      activeDocId: doc.id,
+      bundleType: allTabs ? 'workspace' : 'template',
+      name,
+      printSettings: store.printSettings,
+      printerProfile: store.getActivePrinter(),
+      dataset: store.dataset,
+      includePrinter,
+      includeDataset,
+      includePrintSettings
+    });
+
+    const saved = await saveTmintFile(pkg, store.desktop);
+    if (saved?.saved) {
+      await store.recordRecentFile({
+        name: pkg.filename,
+        dimensions: pkg.meta.dimensions,
+        columns: pkg.meta.columns,
+        rowCount: pkg.meta.rowCount,
+        format: 'tmint',
+        filePath: saved.filePath || null
+      });
+      showToast(`Exported ${pkg.filename} (${pkg.bytes.length.toLocaleString()} bytes • SHA-256 verified)`, 'good', 3400);
+      dlg.close('exported');
+    }
+  });
+}
+
+/* ───────────────────────── 9. PERSISTENT APP MEMORY MANAGER ───────────────────────── */
+
+export async function openMemoryManagerDialog({ onImportTmint } = {}) {
+  const stats = await memoryDB.estimateUsage();
+  const mbUsed = stats.usageBytes ? (stats.usageBytes / (1024 * 1024)).toFixed(2) : '0.02';
+
+  const dlg = createModal({
+    id: 'dlg-memory',
+    title: 'Persistent App Memory & Performance',
+    className: 'dialog-narrow',
+    bodyHtml: `
+      <div class="dlg-body">
+        <div class="memory-stat-grid">
+          <div class="memory-stat-card">
+            <span class="memory-stat-val">${stats.libraryCount}</span>
+            <span class="memory-stat-lbl">Saved Templates</span>
+          </div>
+          <div class="memory-stat-card">
+            <span class="memory-stat-val">${stats.recentCount}</span>
+            <span class="memory-stat-lbl">Recent .tmint</span>
+          </div>
+          <div class="memory-stat-card">
+            <span class="memory-stat-val">${stats.cache.total}</span>
+            <span class="memory-stat-lbl">Cached Renders</span>
+          </div>
+          <div class="memory-stat-card">
+            <span class="memory-stat-val">${mbUsed} MB</span>
+            <span class="memory-stat-lbl">Storage Used</span>
+          </div>
+        </div>
+
+        <div class="tmint-opt-card">
+          <div style="font-weight:650;font-size:12px;">Active Memory Tier</div>
+          <div style="font-size:12px;color:var(--text-secondary);">
+            ${store.isElectron
+              ? '<strong>Native Disk Store + IndexedDB + Hot LRU Cache</strong> — atomic .tmp writes with automatic .bak recovery in OS AppData.'
+              : '<strong>IndexedDB (`tagmint-memory-v1`) + Hot LRU Cache</strong> — persistent multi-hundred-MB browser storage with fast-boot hydration.'}
+          </div>
+          <div style="font-size:11px;color:var(--text-muted);" class="status-mono">
+            Cache: ${stats.cache.barcodes} barcodes • ${stats.cache.images} images • ${store.printLogs.length} print logs
+            ${store.lastSavedAt ? ` • Last saved ${new Date(store.lastSavedAt).toLocaleTimeString()}` : ''}
+          </div>
+        </div>
+
+        ${store.recentFiles.length ? `
+          <div>
+            <div class="insp-sec-title" style="margin-bottom:6px;">Recent .tmint Activity</div>
+            <div class="data-table-wrap" style="max-height:130px;">
+              <table class="data-table">
+                <thead><tr><th>File</th><th>Size</th><th>Rows</th><th>Format</th></tr></thead>
+                <tbody>
+                  ${store.recentFiles.slice(0, 8).map((f) => `
+                    <tr><td>${esc(f.name)}</td><td>${esc(f.dimensions || '—')}</td><td>${f.rowCount || 0}</td><td><span class="tmint-pill">.${esc(f.format || 'tmint')}</span></td></tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : ''}
+
+        ${store.printLogs.length ? `
+          <div>
+            <div class="insp-sec-title" style="margin-bottom:6px;">Recent Print Jobs (${store.printLogs.length})</div>
+            <div class="data-table-wrap" style="max-height:125px;">
+              <table class="data-table">
+                <thead><tr><th>Template</th><th>Mode</th><th>Labels</th><th>Time</th></tr></thead>
+                <tbody>
+                  ${store.printLogs.slice(0, 8).map((j) => `
+                    <tr><td>${esc(j.templateName)}</td><td>${esc(String(j.mode || '').toUpperCase())}</td><td>${j.labels}</td><td>${new Date(j.printedAt).toLocaleTimeString()}</td></tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+      <div class="dlg-footer" style="justify-content:space-between;">
+        <button type="button" class="btn btn-sm" id="mem-clear-cache">Clear Render Cache</button>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-sm" id="mem-import">Import .tmint</button>
+          <button type="button" class="btn btn-primary btn-sm" id="mem-backup">${UI_ICONS.download} Full Backup .tmint</button>
+        </div>
+      </div>
+    `
+  });
+
+  dlg.querySelector('#mem-clear-cache').addEventListener('click', () => {
+    hotCache.clearAll();
+    showToast('Cleared decoded image and barcode render caches', 'good');
+    dlg.close();
+    openMemoryManagerDialog({ onImportTmint });
+  });
+
+  dlg.querySelector('#mem-import').addEventListener('click', () => {
+    dlg.close();
+    if (onImportTmint) onImportTmint();
+  });
+
+  dlg.querySelector('#mem-backup').addEventListener('click', async () => {
+    const pkg = await exportTmintPackage({
+      templates: store.docs,
+      activeDocId: store.activeDocId,
+      bundleType: 'workspace',
+      name: `Tagmint_Backup_${new Date().toISOString().slice(0, 10)}`,
+      printSettings: store.printSettings,
+      printerProfile: store.getActivePrinter(),
+      dataset: store.dataset,
+      includePrinter: true,
+      includeDataset: true,
+      includePrintSettings: true
+    });
+    await saveTmintFile(pkg, store.desktop);
+    showToast(`Saved full workspace backup (${pkg.filename})`, 'good');
+  });
+}
+
+/* ───────────────────────── 10. ABOUT TAGMINT ───────────────────────── */
+
+export function openAboutDialog() {
+  createModal({
+    id: 'dlg-about',
+    title: 'About Tagmint',
+    className: 'dialog-narrow',
+    bodyHtml: `
+      <div class="dlg-body" style="align-items:center;text-align:center;gap:14px;padding:28px 24px;">
+        <img src="./tagmint-wordmark.png" alt="Tagmint — Barcode Label Print" class="brand-wordmark-lg" style="height:68px;" />
+        <div style="font-size:13px;color:var(--text-secondary);max-width:440px;">
+          Version <strong>1.0.0</strong> • Cross-platform precision barcode label studio for <strong>macOS</strong> and <strong>Windows</strong> with native ZPL II, TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, exact-mm PDF, portable <code>.tmint</code> bundles, and persistent app memory.
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <img src="./tmint-badge.svg" alt=".tmint format" style="height:30px;" />
+          <span class="pill-lang">203 – 1200 DPI</span>
+          <span class="pill-lang">OFFLINE READY</span>
         </div>
       </div>
     `

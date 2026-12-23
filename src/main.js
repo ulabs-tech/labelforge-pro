@@ -1,8 +1,7 @@
 /**
- * LabelForge Pro — Main Application Entry Point.
- * Wires multi-document tabs, accessible toolbars, contextual formatting ribbon,
- * element insertion rails, live canvas, inspector, modals, keyboard shortcuts,
- * and Electron desktop printer IPC.
+ * Tagmint — Barcode Label Print | Main Application Controller.
+ * Features portable .tmint template/workspace bundles, drag-and-drop import,
+ * three-tier persistent app memory, native thermal engines, and modern Navy/Mint studio UI.
  */
 
 import './styles/main.css';
@@ -14,6 +13,7 @@ import { detectProfileFromName } from './engine/printerProfiles.js';
 import { analyzePrintQuality } from './engine/qualityDoctor.js';
 import { downloadBlob } from './engine/commandGenerators.js';
 import { renderLabelCanvas } from './engine/thermalRenderer.js';
+import { importTmintPackage } from './engine/tmintFormat.js';
 import { formatMeasure, mmToDotsInt } from './engine/units.js';
 import { LabelCanvasController } from './ui/canvas.js';
 import { InspectorController } from './ui/inspector.js';
@@ -25,7 +25,10 @@ import {
   openGalleryDialog,
   openPrinterManagerDialog,
   openSymbolPickerDialog,
-  openShortcutsDialog
+  openShortcutsDialog,
+  openTmintExportDialog,
+  openMemoryManagerDialog,
+  openAboutDialog
 } from './ui/dialogs.js';
 
 function esc(v) {
@@ -40,20 +43,18 @@ const appRoot = document.getElementById('app');
 
 appRoot.innerHTML = `
   <div class="app-shell">
-    <!-- Title / Multi-Document Tab Bar -->
+    <!-- Title / Multi-Document Tab Bar with Official Tagmint Wordmark -->
     <header class="titlebar">
-      <div class="brand">
-        <span class="brand-mark">
-          <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M5 4h10l4 4v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/>
-            <path d="M8 14v3M11 12v5M14 13v4M16.5 14v3"/>
-          </svg>
-        </span>
-        <span>LabelForge Pro</span>
-      </div>
+      <button type="button" class="brand brand-logo-wrap" id="btn-about" style="border:none;background:transparent;padding:2px 8px 2px 2px;" title="About Tagmint — Barcode Label Print">
+        <img src="./tagmint-wordmark.png" alt="Tagmint — Barcode Label Print" class="brand-wordmark" />
+      </button>
       <div class="tab-bar" role="tablist" aria-label="Open label templates" id="tab-bar"></div>
       <button type="button" class="tab-add-btn" id="btn-new-tab" title="New Template Tab" aria-label="New template tab">${UI_ICONS.plus}</button>
       <div class="titlebar-right">
+        <button type="button" class="printer-pill" id="btn-memory-pill" title="Persistent App Memory & Cache">
+          <span class="tmint-pill">.tmint</span>
+          <span id="mem-pill-lbl">Memory</span>
+        </button>
         <button type="button" class="printer-pill" id="btn-printer-pill" title="Manage Printers">
           <span class="printer-dot" id="pill-dot"></span>
           <span id="pill-name" style="overflow:hidden;text-overflow:ellipsis;">Zebra ZTC ZD230</span>
@@ -66,8 +67,9 @@ appRoot.innerHTML = `
     <div class="main-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Main actions">
       <div class="tb-group" role="group" aria-label="Document">
         <button type="button" class="tb-btn" id="tb-menu" popovertarget="app-menu" aria-haspopup="menu" aria-expanded="false" title="Menu">${UI_ICONS.menu}<span>Menu</span></button>
-        <button type="button" class="tb-btn" id="tb-create" title="Create New or From Gallery">${UI_ICONS.plusBox}<span>Create</span></button>
-        <button type="button" class="tb-btn" id="tb-save" title="Save Project (Ctrl/Cmd+S)">${UI_ICONS.save}<span>Save</span></button>
+        <button type="button" class="tb-btn" id="tb-create" title="Gallery & Saved Templates">${UI_ICONS.plusBox}<span>Templates</span></button>
+        <button type="button" class="tb-btn" id="tb-import" title="Import .tmint Template (Ctrl/Cmd+O)">${UI_ICONS.upload}<span>Import</span></button>
+        <button type="button" class="tb-btn" id="tb-save" title="Export .tmint Package (Ctrl/Cmd+S)">${UI_ICONS.save}<span>Save .tmint</span></button>
         <button type="button" class="tb-btn tb-primary" id="tb-print" title="Print Preview & Send (Ctrl/Cmd+P)">${UI_ICONS.print}<span>Print</span></button>
       </div>
       <span role="separator" aria-orientation="vertical" class="tb-sep"></span>
@@ -118,13 +120,12 @@ appRoot.innerHTML = `
       </select>
       <span class="rib-spacer"></span>
       <button type="button" class="rib-badge good" id="rib-sharp-badge" style="border:none;cursor:pointer;" title="Open Print Quality Doctor">
-        ● Sharp 100
+        ● Razor 100
       </button>
     </div>
 
     <!-- Main Studio Body -->
     <div class="workspace-body">
-      <!-- Left Element Insertion Rail -->
       <nav class="side-rail" role="toolbar" aria-orientation="vertical" aria-label="Insert elements">
         <button type="button" class="rail-btn" id="tool-text" title="Add Text">${UI_ICONS.text}</button>
         <button type="button" class="rail-btn" id="tool-barcode" title="Add 1D Barcode (Code 128 / EAN-13 / UPC)">${UI_ICONS.barcode}</button>
@@ -140,10 +141,8 @@ appRoot.innerHTML = `
         <button type="button" class="rail-btn" id="tool-table" title="Insert Table / Grid">${UI_ICONS.table}</button>
       </nav>
 
-      <!-- Interactive Canvas + Rulers -->
       <main class="canvas-shell" id="canvas-shell"></main>
 
-      <!-- Right Vertical Align & Layer Rail -->
       <div class="side-rail right-rail" role="toolbar" aria-orientation="vertical" aria-label="Alignment and layer order">
         <button type="button" class="rail-btn" data-align="left" title="Align Left">${UI_ICONS.alignLeft}</button>
         <button type="button" class="rail-btn" data-align="hcenter" title="Center Horizontally">${UI_ICONS.alignHCenter}</button>
@@ -161,7 +160,6 @@ appRoot.innerHTML = `
         <button type="button" class="rail-btn" data-layer="back" title="Send to Back">${UI_ICONS.sendBack}</button>
       </div>
 
-      <!-- Contextual Inspector Panel -->
       <aside class="inspector" id="inspector" aria-label="Properties inspector"></aside>
     </div>
 
@@ -173,6 +171,7 @@ appRoot.innerHTML = `
         <span class="status-mono" id="st-pos">Position: 0.0 mm  0.0 mm</span>
       </div>
       <div class="status-right">
+        <button type="button" class="status-link" id="st-mem" title="Open Persistent App Memory & Cache Manager">Memory: Auto-Saved</button>
         <button type="button" class="status-link" id="st-unit" title="Switch unit (mm / in / dots)">Unit: mm</button>
         <button type="button" class="status-link" id="st-dotgrid" title="Toggle printhead DPI dot grid">DPI Grid</button>
         <div class="zoom-group">
@@ -188,27 +187,36 @@ appRoot.innerHTML = `
 
   <!-- Native App Menu Popover -->
   <div id="app-menu" popover class="app-menu-popover" aria-label="File and tools menu">
-    <button type="button" class="menu-item-btn" data-menu="gallery"><span>Template Gallery…</span><span class="hint">9 Presets</span></button>
+    <button type="button" class="menu-item-btn" data-menu="gallery"><span>Template Gallery &amp; Library…</span><span class="hint">Memory</span></button>
     <button type="button" class="menu-item-btn" data-menu="new-blank"><span>New Blank Label</span><span class="hint">⌘N</span></button>
-    <button type="button" class="menu-item-btn" data-menu="open"><span>Open Project (.lfproj)…</span><span class="hint">⌘O</span></button>
-    <button type="button" class="menu-item-btn" data-menu="save"><span>Save / Export .lfproj</span><span class="hint">⌘S</span></button>
+    <button type="button" class="menu-item-btn" data-menu="open"><span>Import .tmint Template…</span><span class="hint">⌘O</span></button>
+    <button type="button" class="menu-item-btn" data-menu="save"><span>Export .tmint Package…</span><span class="hint">⌘S</span></button>
+    <button type="button" class="menu-item-btn" data-menu="save-lib"><span>Save Current to App Memory</span><span class="hint">Pin</span></button>
     <hr class="menu-divider"/>
     <button type="button" class="menu-item-btn" data-menu="import-data"><span>Import Excel / CSV…</span><span class="hint">Batch</span></button>
     <button type="button" class="menu-item-btn" data-menu="export-png"><span>Export 1-Bit Crisp PNG</span><span class="hint">Lossless</span></button>
     <hr class="menu-divider"/>
+    <button type="button" class="menu-item-btn" data-menu="memory"><span>App Memory &amp; Cache…</span><span class="hint">Fast</span></button>
     <button type="button" class="menu-item-btn" data-menu="printers"><span>Printers &amp; LAN Setup…</span><span class="hint">All Brands</span></button>
     <button type="button" class="menu-item-btn" data-menu="doctor"><span>Print Quality Doctor…</span><span class="hint">Anti-Blur</span></button>
     <button type="button" class="menu-item-btn" data-menu="shortcuts"><span>Keyboard Shortcuts</span><span class="hint">?</span></button>
+    <button type="button" class="menu-item-btn" data-menu="about"><span>About Tagmint</span><span class="hint">v1.0</span></button>
     <hr class="menu-divider"/>
     <button type="button" class="menu-item-btn" data-menu="reset"><span>Reset Default PBMC Demo</span></button>
   </div>
 
+  <!-- Drag & Drop .tmint Overlay -->
+  <div id="tmint-drop-overlay" class="tmint-drop-overlay" hidden>
+    <img src="./tmint-badge.svg" alt=".tmint" style="height:56px;" />
+    <h2>Drop .tmint Template to Import</h2>
+    <p>Automatically restores layout, embedded logos, printer settings, and linked batch rows</p>
+  </div>
+
   <!-- Hidden File Inputs -->
   <input type="file" id="hidden-img-input" accept="image/*" hidden />
-  <input type="file" id="hidden-open-input" accept=".lfproj,.json" hidden />
+  <input type="file" id="hidden-open-input" accept=".tmint,.lfproj,.json" hidden />
 `;
 
-// Instantiate canvas and inspector controllers
 const stPos = document.getElementById('st-pos');
 const canvasCtrl = new LabelCanvasController(document.getElementById('canvas-shell'), {
   onCursorMove: (mm) => {
@@ -224,7 +232,6 @@ const inspectorCtrl = new InspectorController(document.getElementById('inspector
   onOpenData: openDataStudioDialog
 });
 
-// Synchronize Header Tabs, Ribbon, Printer Pill & Status Bar
 function syncChrome() {
   const doc = store.getActiveDoc();
   const printer = store.getActivePrinter();
@@ -232,7 +239,6 @@ function syncChrome() {
   const primary = sel[0] || null;
   const dpi = Number(store.printSettings.dpi || doc.dpi || 203);
 
-  // Tabs
   const tabBar = document.getElementById('tab-bar');
   tabBar.innerHTML = store.docs.map((d) => `
     <div class="doc-tab" role="tab" aria-selected="${d.id === store.activeDocId}" data-tab="${esc(d.id)}" tabindex="${d.id === store.activeDocId ? 0 : -1}">
@@ -251,18 +257,20 @@ function syncChrome() {
     btn.addEventListener('click', () => store.closeDoc(btn.dataset.closeTab));
   });
 
-  // Printer Pill & Sharpness Badge
   const report = analyzePrintQuality({ template: doc, printer, printSettings: store.printSettings });
   const pillDot = document.getElementById('pill-dot');
   pillDot.className = `printer-dot ${report.grade.tone === 'good' ? '' : report.grade.tone}`;
-  document.getElementById('pill-name').textContent = printer.name.replace(/Technologies\s*/i, '').slice(0, 26);
+  document.getElementById('pill-name').textContent = printer.name.replace(/Technologies\s*/i, '').slice(0, 22);
   document.getElementById('pill-lang').textContent = (store.printSettings.printMode || printer.language).toUpperCase();
+
+  const memLabel = store.library.length ? `${store.library.length} Saved` : 'Memory';
+  document.getElementById('mem-pill-lbl').textContent = memLabel;
+  document.getElementById('st-mem').textContent = store.isElectron ? 'Memory: Disk + DB' : 'Memory: Auto-Saved';
 
   const badge = document.getElementById('rib-sharp-badge');
   badge.className = `rib-badge ${report.grade.tone}`;
   badge.textContent = `● ${report.grade.label.split(' ')[0]} ${report.score}`;
 
-  // Primary Toolbar enabled states
   const hasSel = sel.length > 0;
   const setDisabled = (id, dis) => document.getElementById(id)?.setAttribute('aria-disabled', dis ? 'true' : 'false');
   setDisabled('tb-copy', !hasSel);
@@ -276,7 +284,6 @@ function syncChrome() {
   document.getElementById('chk-grid').checked = store.showGrid;
   document.getElementById('chk-mono').checked = store.previewMono;
 
-  // Contextual Ribbon
   const isText = primary && (primary.type === 'text' || primary.type === 'date');
   const isBc = primary && (primary.type === 'barcode' || primary.type === 'qrcode');
   const isLineShape = primary && (primary.type === 'line' || primary.type === 'shape' || primary.type === 'table');
@@ -311,12 +318,10 @@ function syncChrome() {
   setPressed('rib-wrap', Boolean(isText && primary.wordWrap), !isText);
   setPressed('rib-invert', Boolean(primary && primary.invert), !hasSel);
 
-  // Align & layer rail states
   document.querySelectorAll('[data-align]').forEach((b) => b.setAttribute('aria-disabled', hasSel ? 'false' : 'true'));
   document.querySelectorAll('[data-dist]').forEach((b) => b.setAttribute('aria-disabled', sel.length >= 3 ? 'false' : 'true'));
   document.querySelectorAll('[data-layer]').forEach((b) => b.setAttribute('aria-disabled', sel.length === 1 ? 'false' : 'true'));
 
-  // Status bar
   document.getElementById('st-size').textContent = `Label size: ${doc.width}mm × ${doc.height}mm${doc.columns > 1 ? ` (${doc.columns}-up)` : ''}`;
   document.getElementById('st-dots').textContent = `${mmToDotsInt(doc.width, dpi)} × ${mmToDotsInt(doc.height, dpi)} dots @ ${dpi} DPI`;
   document.getElementById('st-unit').textContent = `Unit: ${doc.unit || 'mm'}`;
@@ -326,7 +331,7 @@ function syncChrome() {
 
 store.subscribe((topic) => {
   syncChrome();
-  if (topic === 'zoom') return;
+  if (topic === 'zoom' || topic === 'memory') return;
   if (topic === 'selection') {
     canvasCtrl.renderElements();
     inspectorCtrl.render();
@@ -336,46 +341,33 @@ store.subscribe((topic) => {
   inspectorCtrl.render();
 });
 
-// Toolbar Actions
-async function saveProject() {
-  const payload = JSON.stringify({
-    app: 'LabelForge Pro',
-    version: '1.0.0',
-    doc: store.getActiveDoc(),
-    printSettings: store.printSettings
-  }, null, 2);
-  const fname = `${store.getActiveDoc().name.replace(/\s+/g, '_')}.lfproj`;
-  if (store.isElectron) {
-    const res = await window.labelForgeDesktop.saveProjectFile(payload, fname);
-    if (res.saved) showToast(`Saved ${res.filePath}`, 'good');
-  } else {
-    downloadBlob(payload, fname, 'application/json');
-    showToast(`Saved project "${fname}"`, 'good');
+async function handleImportRawText(text, sourceLabel = 'template.tmint') {
+  const pkg = await importTmintPackage(text);
+  if (!pkg.ok) {
+    showToast(pkg.error, 'bad', 3800);
+    return;
   }
+  const count = store.applyTmintImport(pkg);
+  if (pkg.warning) {
+    showToast(`Imported ${pkg.name} (${pkg.warning})`, 'warn', 4200);
+  } else {
+    const extras = [];
+    if (pkg.dataset?.rows?.length) extras.push(`${pkg.dataset.rows.length} batch rows`);
+    if (pkg.printerProfile?.name) extras.push('printer profile');
+    showToast(`Imported "${pkg.name}" (${count} tab${count > 1 ? 's' : ''}${extras.length ? ' + ' + extras.join(' + ') : ''})`, 'good', 3400);
+  }
+  announce(`Imported ${sourceLabel}`);
 }
 
-async function openProjectFile() {
-  if (store.isElectron) {
-    const res = await window.labelForgeDesktop.openProjectFile();
+async function openTmintPicker() {
+  if (store.desktop?.openTmintFile) {
+    const res = await store.desktop.openTmintFile();
     if (!res.canceled && res.content) {
-      loadProjectJSON(res.content);
+      await handleImportRawText(res.content, res.filePath);
     }
     return;
   }
   document.getElementById('hidden-open-input').click();
-}
-
-function loadProjectJSON(text) {
-  try {
-    const parsed = JSON.parse(text);
-    const doc = parsed.doc || parsed;
-    if (!doc.width || !doc.height || !Array.isArray(doc.elements)) throw new Error('Invalid .lfproj file');
-    store.addDoc(doc);
-    if (parsed.printSettings) store.setPrintSettings(parsed.printSettings);
-    showToast(`Opened "${doc.name}"`, 'good');
-  } catch (err) {
-    showToast(`Could not open project: ${err.message}`, 'bad');
-  }
 }
 
 function createBlankTab() {
@@ -392,10 +384,15 @@ function createBlankTab() {
   showToast('Created blank 50×25 mm label', 'good');
 }
 
+// Header & Toolbar Buttons
+document.getElementById('btn-about').addEventListener('click', openAboutDialog);
 document.getElementById('btn-new-tab').addEventListener('click', createBlankTab);
+document.getElementById('btn-memory-pill').addEventListener('click', () => openMemoryManagerDialog({ onImportTmint: openTmintPicker }));
+document.getElementById('st-mem').addEventListener('click', () => openMemoryManagerDialog({ onImportTmint: openTmintPicker }));
 document.getElementById('btn-printer-pill').addEventListener('click', openPrinterManagerDialog);
 document.getElementById('tb-create').addEventListener('click', openGalleryDialog);
-document.getElementById('tb-save').addEventListener('click', saveProject);
+document.getElementById('tb-import').addEventListener('click', openTmintPicker);
+document.getElementById('tb-save').addEventListener('click', openTmintExportDialog);
 document.getElementById('tb-print').addEventListener('click', openPrintPreviewDialog);
 document.getElementById('tb-tpl').addEventListener('click', openTemplateSettingsDialog);
 document.getElementById('tb-rotview').addEventListener('click', () => {
@@ -415,32 +412,22 @@ document.getElementById('tb-lock').addEventListener('click', () => {
 });
 document.getElementById('tb-rot90').addEventListener('click', () => {
   if (!store.selectedIds.length) return;
-  store.updateElements(store.selectedIds, (el) => {
-    el.rotation = ((el.rotation || 0) + 90) % 360;
-  });
+  store.updateElements(store.selectedIds, (el) => { el.rotation = ((el.rotation || 0) + 90) % 360; });
 });
 document.getElementById('tb-del').addEventListener('click', () => store.deleteSelected());
 document.getElementById('tb-undo').addEventListener('click', () => { if (store.undo()) announce('Undid last action'); });
 document.getElementById('tb-redo').addEventListener('click', () => { if (store.redo()) announce('Redid action'); });
 
-document.getElementById('chk-aux').addEventListener('change', (e) => {
-  store.showAuxiliary = e.target.checked;
-  store.emit('view');
-});
-document.getElementById('chk-grid').addEventListener('change', (e) => {
-  store.showGrid = e.target.checked;
-  store.emit('view');
-});
+document.getElementById('chk-aux').addEventListener('change', (e) => { store.showAuxiliary = e.target.checked; store.emit('view'); });
+document.getElementById('chk-grid').addEventListener('change', (e) => { store.showGrid = e.target.checked; store.emit('view'); });
 document.getElementById('chk-mono').addEventListener('change', (e) => {
   store.previewMono = e.target.checked;
   store.emit('view');
   showToast(store.previewMono ? 'Showing exact 1-bit thermal dots' : 'Showing vector design view', 'info', 1800);
 });
 
-// Contextual Formatting Ribbon bindings
-document.getElementById('rib-font').addEventListener('change', (e) => {
-  store.updateElements(store.selectedIds, { fontFamily: e.target.value });
-});
+// Formatting Ribbon
+document.getElementById('rib-font').addEventListener('change', (e) => store.updateElements(store.selectedIds, { fontFamily: e.target.value }));
 document.getElementById('rib-size').addEventListener('change', (e) => {
   const v = Number.parseFloat(e.target.value);
   if (Number.isFinite(v)) store.updateElements(store.selectedIds, { fontSize: v });
@@ -458,15 +445,11 @@ toggleFlag('rib-strike', 'strikethrough');
 toggleFlag('rib-wrap', 'wordWrap');
 toggleFlag('rib-invert', 'invert');
 
-document.getElementById('rib-bc').addEventListener('change', (e) => {
-  store.updateElements(store.selectedIds, { symbology: e.target.value });
-});
-document.getElementById('rib-stroke').addEventListener('change', (e) => {
-  store.updateElements(store.selectedIds, { strokeWidth: Number.parseFloat(e.target.value) });
-});
+document.getElementById('rib-bc').addEventListener('change', (e) => store.updateElements(store.selectedIds, { symbology: e.target.value }));
+document.getElementById('rib-stroke').addEventListener('change', (e) => store.updateElements(store.selectedIds, { strokeWidth: Number.parseFloat(e.target.value) }));
 document.getElementById('rib-sharp-badge').addEventListener('click', openQualityDoctorDialog);
 
-// Left Element Insertion Palette
+// Left Element Insertion Rail
 const insertPos = () => {
   const d = store.getActiveDoc();
   return { x: Number((d.width * 0.16).toFixed(1)), y: Number((d.height * 0.25).toFixed(1)) };
@@ -493,7 +476,7 @@ document.getElementById('tool-qr').addEventListener('click', () => {
   const size = Math.max(6, Math.min(16, Math.round(Math.min(d.width, d.height) * 0.46)));
   store.addElement({
     type: 'qrcode', name: 'QR Code', x: Math.max(2, (d.width - size) / 2), y: Math.max(2, (d.height - size) / 2),
-    w: size, h: size, symbology: 'qrcode', data: 'https://labelforge.app', ecLevel: 'M'
+    w: size, h: size, symbology: 'qrcode', data: 'https://tagmint.app', ecLevel: 'M'
   });
 });
 document.getElementById('tool-image').addEventListener('click', () => document.getElementById('hidden-img-input').click());
@@ -530,41 +513,32 @@ document.getElementById('tool-table').addEventListener('click', () => {
   });
 });
 
-// Right Align / Distribute / Layer Rail
-document.querySelectorAll('[data-align]').forEach((b) => {
-  b.addEventListener('click', () => { if (b.getAttribute('aria-disabled') !== 'true') store.alignSelected(b.dataset.align); });
-});
-document.querySelectorAll('[data-dist]').forEach((b) => {
-  b.addEventListener('click', () => { if (b.getAttribute('aria-disabled') !== 'true') store.distributeSelected(b.dataset.dist); });
-});
-document.querySelectorAll('[data-layer]').forEach((b) => {
-  b.addEventListener('click', () => {
-    if (b.getAttribute('aria-disabled') === 'true' || store.selectedIds.length !== 1) return;
-    store.reorderLayer(store.selectedIds[0], b.dataset.layer);
-  });
-});
+// Right Rail
+document.querySelectorAll('[data-align]').forEach((b) => b.addEventListener('click', () => { if (b.getAttribute('aria-disabled') !== 'true') store.alignSelected(b.dataset.align); }));
+document.querySelectorAll('[data-dist]').forEach((b) => b.addEventListener('click', () => { if (b.getAttribute('aria-disabled') !== 'true') store.distributeSelected(b.dataset.dist); }));
+document.querySelectorAll('[data-layer]').forEach((b) => b.addEventListener('click', () => {
+  if (b.getAttribute('aria-disabled') === 'true' || store.selectedIds.length !== 1) return;
+  store.reorderLayer(store.selectedIds[0], b.dataset.layer);
+}));
 
-// Status Bar Zoom & Units
+// Status Bar Controls
 document.getElementById('st-size').addEventListener('click', openTemplateSettingsDialog);
 document.getElementById('st-unit').addEventListener('click', () => {
   const order = ['mm', 'in', 'dots'];
   const cur = store.getActiveDoc().unit || 'mm';
-  const next = order[(order.indexOf(cur) + 1) % order.length];
-  store.updateDoc({ unit: next }, { recordHistory: false });
-  showToast(`Ruler unit switched to ${next}`, 'info', 1400);
+  store.updateDoc({ unit: order[(order.indexOf(cur) + 1) % order.length] }, { recordHistory: false });
 });
 document.getElementById('st-dotgrid').addEventListener('click', () => {
   store.showDotGrid = !store.showDotGrid;
   if (store.showDotGrid) store.showGrid = false;
   store.emit('view');
-  showToast(store.showDotGrid ? 'Showing exact printhead DPI dot grid' : 'DPI dot grid off', 'info', 1500);
 });
 document.getElementById('btn-fit').addEventListener('click', () => canvasCtrl.fitToScreen());
 document.getElementById('btn-zin').addEventListener('click', () => canvasCtrl.setZoom(store.zoom * 1.18));
 document.getElementById('btn-zout').addEventListener('click', () => canvasCtrl.setZoom(store.zoom * 0.85));
 document.getElementById('zoom-slider').addEventListener('input', (e) => canvasCtrl.setZoom(Number(e.target.value) / 100));
 
-// Popover App Menu Actions
+// App Menu Popover
 const appMenu = document.getElementById('app-menu');
 appMenu.addEventListener('toggle', ({ newState }) => {
   document.getElementById('tb-menu').setAttribute('aria-expanded', String(newState === 'open'));
@@ -575,12 +549,17 @@ appMenu.querySelectorAll('[data-menu]').forEach((btn) => {
     appMenu.hidePopover?.();
     if (cmd === 'gallery') openGalleryDialog();
     else if (cmd === 'new-blank') createBlankTab();
-    else if (cmd === 'open') openProjectFile();
-    else if (cmd === 'save') saveProject();
-    else if (cmd === 'import-data') openDataStudioDialog();
+    else if (cmd === 'open') openTmintPicker();
+    else if (cmd === 'save') openTmintExportDialog();
+    else if (cmd === 'save-lib') {
+      const saved = await store.saveActiveToLibrary();
+      showToast(`Pinned "${saved.name}" to persistent Tagmint memory`, 'good');
+    } else if (cmd === 'import-data') openDataStudioDialog();
+    else if (cmd === 'memory') openMemoryManagerDialog({ onImportTmint: openTmintPicker });
     else if (cmd === 'printers') openPrinterManagerDialog();
     else if (cmd === 'doctor') openQualityDoctorDialog();
     else if (cmd === 'shortcuts') openShortcutsDialog();
+    else if (cmd === 'about') openAboutDialog();
     else if (cmd === 'export-png') {
       const doc = store.getActiveDoc();
       const dpi = Number(store.printSettings.dpi || doc.dpi || 203);
@@ -588,7 +567,7 @@ appMenu.querySelectorAll('[data-menu]').forEach((btn) => {
       c.toBlob((b) => { if (b) downloadBlob(b, `${doc.name.replace(/\s+/g, '_')}_${dpi}dpi.png`, 'image/png'); });
       showToast(`Exported lossless 1-bit PNG (${c.width}×${c.height} px)`, 'good');
     } else if (cmd === 'reset') {
-      localStorage.removeItem('labelforge-pro-state-v1');
+      localStorage.removeItem('tagmint-fastboot-v1');
       store.docs = [createDefaultPBMC()];
       store.activeDocId = store.docs[0].id;
       store.selectedIds = [];
@@ -621,8 +600,50 @@ document.getElementById('hidden-img-input').addEventListener('change', (e) => {
 document.getElementById('hidden-open-input').addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
-  loadProjectJSON(await file.text());
+  await handleImportRawText(await file.text(), file.name);
   e.target.value = '';
+});
+
+// Drag-and-Drop .tmint Template Import Anywhere in Window
+const dropOverlay = document.getElementById('tmint-drop-overlay');
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+  dragDepth++;
+  dropOverlay.hidden = false;
+});
+window.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+});
+window.addEventListener('dragleave', () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropOverlay.hidden = true;
+});
+window.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  dropOverlay.hidden = true;
+  const file = e.dataTransfer?.files?.[0];
+  if (!file) return;
+  if (/\.(tmint|lfproj|json)$/i.test(file.name)) {
+    await handleImportRawText(await file.text(), file.name);
+  } else if (file.type.startsWith('image/')) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const d = store.getActiveDoc();
+      const size = Math.min(d.width, d.height) * 0.55;
+      store.addElement({
+        type: 'image', name: file.name, src: reader.result,
+        x: Math.max(1, (d.width - size) / 2), y: Math.max(1, (d.height - size) / 2),
+        w: size, h: size, fit: 'contain', ditherMode: 'atkinson', threshold: 150, contrast: 15, brightness: 0
+      });
+    };
+    reader.readAsDataURL(file);
+  } else {
+    showToast('Drop a .tmint template file or image', 'warn');
+  }
 });
 
 // Global Keyboard Shortcuts
@@ -632,9 +653,9 @@ window.addEventListener('keydown', (e) => {
   const mod = e.metaKey || e.ctrlKey;
 
   if (mod && e.key.toLowerCase() === 'p') { e.preventDefault(); openPrintPreviewDialog(); return; }
-  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); saveProject(); return; }
+  if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); openTmintExportDialog(); return; }
   if (mod && e.key.toLowerCase() === 't') { e.preventDefault(); openTemplateSettingsDialog(); return; }
-  if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openProjectFile(); return; }
+  if (mod && e.key.toLowerCase() === 'o') { e.preventDefault(); openTmintPicker(); return; }
 
   if (typing) return;
 
@@ -668,12 +689,12 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Electron Native Menu & OS Printer Discovery
-if (store.isElectron) {
-  window.labelForgeDesktop.onMenuCommand((cmd) => {
+// Electron Native Menu, .tmint Double-Click Association & OS Printer Discovery
+if (store.desktop) {
+  store.desktop.onMenuCommand((cmd) => {
     if (cmd === 'new') createBlankTab();
-    else if (cmd === 'open') openProjectFile();
-    else if (cmd === 'save') saveProject();
+    else if (cmd === 'open') openTmintPicker();
+    else if (cmd === 'save') openTmintExportDialog();
     else if (cmd === 'gallery') openGalleryDialog();
     else if (cmd === 'import-data') openDataStudioDialog();
     else if (cmd === 'print') openPrintPreviewDialog();
@@ -691,11 +712,19 @@ if (store.isElectron) {
     else if (cmd === 'toggle-grid') { store.showGrid = !store.showGrid; store.emit('view'); }
     else if (cmd === 'template-settings') openTemplateSettingsDialog();
     else if (cmd === 'open-printers') openPrinterManagerDialog();
+    else if (cmd === 'open-memory') openMemoryManagerDialog({ onImportTmint: openTmintPicker });
     else if (cmd === 'quality-doctor') openQualityDoctorDialog();
+    else if (cmd === 'about') openAboutDialog();
     else if (cmd === 'shortcuts') openShortcutsDialog();
   });
 
-  window.labelForgeDesktop.listPrinters().then((found) => {
+  if (store.desktop.onOpenTmintPath) {
+    store.desktop.onOpenTmintPath(({ filePath, content }) => {
+      handleImportRawText(content, filePath);
+    });
+  }
+
+  store.desktop.listPrinters().then((found) => {
     if (found?.length) {
       store.systemPrinters = found.map((p, idx) => {
         const det = detectProfileFromName(`${p.name} ${p.description || ''}`);

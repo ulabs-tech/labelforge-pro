@@ -1,51 +1,49 @@
 /**
- * Reactive central state store for LabelForge Pro.
- * Supports multi-document tabs, 100-step undo/redo history, clipboard,
- * batch Excel/CSV datasets, printer discovery/profiles, and persistent storage.
+ * Reactive central state store for Tagmint — Barcode Label Print.
+ * Backed by three-tier persistent app memory (Hot LRU Cache + IndexedDB + Electron atomic disk store).
  */
 
 import { createDefaultPBMC, makeId } from '../data/presets.js';
 import { BUILTIN_PRINTER_PROFILES } from '../engine/printerProfiles.js';
+import {
+  memoryDB,
+  hotCache,
+  loadFastBootSnapshot,
+  persistFullMemory,
+  hydrateFullMemory
+} from './persistence.js';
 
-const STORAGE_KEY = 'labelforge-pro-state-v1';
 const MAX_HISTORY = 80;
 
 function clone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
-function loadSavedState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || !Array.isArray(parsed.docs) || parsed.docs.length === 0) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
+function getDesktopBridge() {
+  if (typeof window === 'undefined') return null;
+  return window.tagmintDesktop || window.labelForgeDesktop || null;
 }
 
-class LabelStore {
+class TagmintStore {
   constructor() {
-    const saved = loadSavedState();
+    const saved = loadFastBootSnapshot();
     const initialDoc = saved?.docs?.[0] || createDefaultPBMC();
 
     this.docs = saved?.docs || [initialDoc];
     this.activeDocId = saved?.activeDocId || initialDoc.id;
     this.selectedIds = [];
     this.clipboard = [];
-    this.zoom = 2.8; // Crisp screen scale factor (px per mm at 100% view)
+    this.zoom = 2.8;
     this.autoFitPending = true;
     this.panX = 0;
     this.panY = 0;
     this.viewRotation = 0;
 
     // Studio display toggles
-    this.showAuxiliary = true;
-    this.showGrid = false;
-    this.showDotGrid = false;
-    this.showRulers = true;
+    this.showAuxiliary = saved?.showAuxiliary ?? true;
+    this.showGrid = saved?.showGrid ?? false;
+    this.showDotGrid = saved?.showDotGrid ?? false;
+    this.showRulers = saved?.showRulers ?? true;
     this.previewMono = false;
     this.activeTool = 'select';
 
@@ -67,7 +65,7 @@ class LabelStore {
       rotate180: false,
       callSystemPrint: false,
       skipSlots: 0,
-      batchMode: 'single', // 'single' | 'all' | 'range'
+      batchMode: 'single',
       batchFrom: 1,
       batchTo: 5,
       xOffset: 0,
@@ -77,13 +75,63 @@ class LabelStore {
 
     // Batch Data (Excel / CSV)
     this.dataset = saved?.dataset || { fileName: '', columns: [], rows: [] };
-    this.previewRowIndex = -1; // -1 = design literals, >=0 = live row preview
+    this.previewRowIndex = this.dataset.rows.length > 0 ? 0 : -1;
+
+    // Persistent App Memory metadata
+    this.memorySource = saved ? 'fastboot' : 'fresh';
+    this.lastSavedAt = null;
+    this.library = [];
+    this.recentFiles = [];
+    this.printLogs = [];
 
     // Undo / Redo per doc
     this.history = new Map();
     this.listeners = new Set();
-    this.isElectron = Boolean(typeof window !== 'undefined' && window.labelForgeDesktop);
+    this.desktop = getDesktopBridge();
+    this.isElectron = Boolean(this.desktop);
     this._saveTimer = null;
+    this._hydrated = false;
+
+    this.initPersistentMemory();
+  }
+
+  async initPersistentMemory() {
+    if (typeof indexedDB === 'undefined' && !this.desktop) return;
+    try {
+      const [hydrated, lib, recent, logs] = await Promise.all([
+        hydrateFullMemory(this.desktop),
+        memoryDB.getAllLibrary(),
+        memoryDB.getRecentFiles(),
+        memoryDB.getPrintLogs()
+      ]);
+      this.library = lib;
+      this.recentFiles = recent;
+      this.printLogs = logs;
+
+      if (hydrated?.data?.docs?.length && !this._hydrated) {
+        // Hydrate full dataset (e.g., >100 rows truncated from localStorage fastboot) or fresher disk memory
+        const incoming = hydrated.data;
+        const incomingHasMoreRows = (incoming.dataset?.rows?.length || 0) > (this.dataset?.rows?.length || 0);
+        if (this.memorySource === 'fresh' || incomingHasMoreRows || hydrated.source === 'disk') {
+          this.docs = incoming.docs;
+          this.activeDocId = incoming.activeDocId || incoming.docs[0].id;
+          if (incoming.customPrinters) this.customPrinters = incoming.customPrinters;
+          if (incoming.activePrinterId) this.activePrinterId = incoming.activePrinterId;
+          if (incoming.printSettings) this.printSettings = { ...this.printSettings, ...incoming.printSettings };
+          if (incoming.dataset) {
+            this.dataset = incoming.dataset;
+            this.previewRowIndex = this.dataset.rows.length > 0 ? 0 : -1;
+          }
+          this.autoFitPending = true;
+        }
+        this.memorySource = hydrated.source;
+        this.lastSavedAt = incoming.savedAt || null;
+      }
+      this._hydrated = true;
+      this.emit('memory', { skipSave: true });
+    } catch {
+      this._hydrated = true;
+    }
   }
 
   subscribe(fn) {
@@ -91,28 +139,156 @@ class LabelStore {
     return () => this.listeners.delete(fn);
   }
 
-  emit(topic = 'all') {
+  emit(topic = 'all', { skipSave = false } = {}) {
     for (const fn of this.listeners) fn(topic);
-    this.scheduleSave();
+    if (!skipSave && topic !== 'zoom') this.scheduleSave();
+  }
+
+  serializeWorkspace() {
+    return {
+      app: 'Tagmint',
+      schemaVersion: 1,
+      docs: this.docs,
+      activeDocId: this.activeDocId,
+      customPrinters: this.customPrinters,
+      activePrinterId: this.activePrinterId,
+      printSettings: this.printSettings,
+      dataset: this.dataset,
+      showAuxiliary: this.showAuxiliary,
+      showGrid: this.showGrid,
+      showDotGrid: this.showDotGrid,
+      showRulers: this.showRulers
+    };
   }
 
   scheduleSave() {
     clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
-      try {
-        const payload = {
-          docs: this.docs,
-          activeDocId: this.activeDocId,
-          customPrinters: this.customPrinters,
-          activePrinterId: this.activePrinterId,
-          printSettings: this.printSettings,
-          dataset: this.dataset
-        };
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch {
-        // Ignore quota errors (e.g., huge embedded images)
+      const payload = this.serializeWorkspace();
+      const flush = () => {
+        persistFullMemory(payload, this.desktop).then(() => {
+          this.lastSavedAt = new Date().toISOString();
+          this.memorySource = this.isElectron ? 'disk+indexeddb' : 'indexeddb';
+        });
+      };
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(flush, { timeout: 600 });
+      else flush();
+    }, 320);
+  }
+
+  async flushSaveNow() {
+    clearTimeout(this._saveTimer);
+    const payload = this.serializeWorkspace();
+    await persistFullMemory(payload, this.desktop);
+    this.lastSavedAt = new Date().toISOString();
+  }
+
+  /* ── Persistent Library, Recent .tmint & Print Job Logs ── */
+
+  async saveActiveToLibrary(customName = null) {
+    const doc = clone(this.getActiveDoc());
+    const id = `lib-${doc.id}`;
+    const entry = {
+      id,
+      name: (customName || doc.name || 'Saved Label').trim(),
+      width: doc.width,
+      height: doc.height,
+      columns: doc.columns || 1,
+      dpi: doc.dpi || 203,
+      updatedAt: new Date().toISOString(),
+      doc
+    };
+    await memoryDB.putLibraryItem(entry);
+    this.library = await memoryDB.getAllLibrary();
+    this.emit('memory', { skipSave: true });
+    return entry;
+  }
+
+  async deleteFromLibrary(id) {
+    await memoryDB.deleteLibraryItem(id);
+    this.library = await memoryDB.getAllLibrary();
+    this.emit('memory', { skipSave: true });
+  }
+
+  async recordRecentFile({ name, dimensions, columns, rowCount = 0, format = 'tmint', filePath = null }) {
+    const key = filePath || `${name}-${dimensions}`;
+    const entry = {
+      key,
+      name,
+      dimensions,
+      columns,
+      rowCount,
+      format,
+      filePath,
+      openedAt: new Date().toISOString()
+    };
+    await memoryDB.putRecentFile(entry);
+    this.recentFiles = await memoryDB.getRecentFiles();
+    this.emit('memory', { skipSave: true });
+  }
+
+  async recordPrintJob({ templateName, printerName, mode, dpi, labels, bytes = 0 }) {
+    const entry = {
+      id: makeId('job'),
+      templateName,
+      printerName,
+      mode,
+      dpi,
+      labels,
+      bytes,
+      printedAt: new Date().toISOString()
+    };
+    await memoryDB.putPrintLog(entry);
+    this.printLogs = await memoryDB.getPrintLogs();
+    this.emit('memory', { skipSave: true });
+  }
+
+  clearCaches() {
+    hotCache.clearAll();
+  }
+
+  applyTmintImport(pkg) {
+    if (!pkg?.ok || !pkg.templates?.length) return 0;
+
+    // Import embedded custom printer profile if not already present
+    if (pkg.printerProfile?.name && !this.getAllPrinters().some((p) => p.name === pkg.printerProfile.name)) {
+      const p = { ...clone(pkg.printerProfile), id: makeId('printer'), isCustom: true, isSimulated: false };
+      this.customPrinters.unshift(p);
+      this.activePrinterId = p.id;
+    }
+
+    if (pkg.printSettings) {
+      this.printSettings = { ...this.printSettings, ...clone(pkg.printSettings) };
+    }
+
+    if (pkg.dataset?.rows?.length) {
+      this.dataset = clone(pkg.dataset);
+      this.previewRowIndex = 0;
+      this.printSettings.batchFrom = 1;
+      this.printSettings.batchTo = this.dataset.rows.length;
+    }
+
+    let openedId = null;
+    for (const rawTpl of pkg.templates) {
+      const tpl = clone(rawTpl);
+      if (!tpl.id || this.docs.some((d) => d.id === tpl.id)) {
+        tpl.id = makeId('doc');
       }
-    }, 350);
+      this.docs.push(tpl);
+      openedId = tpl.id;
+    }
+    this.activeDocId = openedId || this.activeDocId;
+    this.selectedIds = [];
+    this.autoFitPending = true;
+    this.emit('doc');
+    this.recordRecentFile({
+      name: pkg.name,
+      dimensions: pkg.meta?.dimensions || `${pkg.templates[0].width}x${pkg.templates[0].height}mm`,
+      columns: pkg.meta?.columns || pkg.templates[0].columns || 1,
+      rowCount: pkg.dataset?.rows?.length || 0,
+      format: pkg.formatKind || 'tmint'
+    });
+    return pkg.templates.length;
   }
 
   getAllPrinters() {
@@ -306,7 +482,6 @@ class LabelStore {
     if (!sel.length) return;
     this.pushHistory();
     const doc = this.getActiveDoc();
-
     const ref = sel.length > 1
       ? {
           minX: Math.min(...sel.map((e) => e.x)),
@@ -414,7 +589,7 @@ class LabelStore {
   }
 }
 
-export const store = new LabelStore();
+export const store = new TagmintStore();
 
 export function announce(message) {
   const el = document.getElementById('live-status');

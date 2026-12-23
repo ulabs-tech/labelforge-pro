@@ -1,11 +1,11 @@
 {
-  "name": "labelforge-pro",
-  "productName": "LabelForge Pro",
+  "name": "tagmint",
+  "productName": "Tagmint",
   "version": "1.0.0",
-  "description": "Cross-platform ultra-sharp thermal and sheet label design & printing studio for macOS and Windows with native ZPL II, TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, and vector PDF engines.",
+  "description": "Tagmint — Barcode Label Print studio for macOS and Windows with ultra-sharp native ZPL II, TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, vector PDF, .tmint portable templates, and persistent app memory.",
   "main": "electron/main.js",
   "type": "module",
-  "author": "LabelForge Studio",
+  "author": "Tagmint",
   "license": "MIT",
   "scripts": {
     "dev": "vite --port 5173 --strictPort",
