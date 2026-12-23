@@ -28,12 +28,35 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           if [[ "$TAG" != v* ]]; then TAG="v1.0.0"; fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          if ! gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+          NOTES="$(cat <<'EOF'
+          ## Tagmint — Barcode Label Print (macOS & Windows)
+
+          ### Downloads
+          - **macOS (Apple Silicon M1–M4)**: `Tagmint-1.0.0-mac-arm64.dmg` *(or `.zip`)*
+          - **macOS (Intel)**: `Tagmint-1.0.0-mac-x64.dmg` *(or `.zip`)*
+          - **Windows Installer (x64 + arm64)**: `Tagmint-Setup-1.0.0-win.exe`
+          - **Windows Portable (x64)**: `Tagmint-1.0.0-win-x64.exe`
+
+          > **First launch on macOS (unsigned / ad-hoc signed build):** Drag **Tagmint** into **Applications**, then right-click **Tagmint.app → Open** once (or run `xattr -cr /Applications/Tagmint.app` in Terminal).
+
+          ### Highlights
+          - **Official Tagmint Branding & Modern Navy/Mint UI**
+          - **Native Ultra-Sharp Thermal Engines**: ZPL II (`^GFA` ACS), TSPL/TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL, exact-mm Vector PDF, and lossless 1-bit PNG
+          - **Unique `.tmint` Template File System**: SHA-256 checksum-verified portable packages storing layout, deduplicated embedded images, printer profile, print settings, and linked Excel/CSV batch data (drag-and-drop & OS double-click supported)
+          - **Three-Tier Persistent App Memory**: Hot LRU render caches + IndexedDB (`tagmint-memory-v1`) + Electron atomic disk store (`tagmint-memory.json` + `.bak` recovery)
+          EOF
+          )"
+          if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "${GITHUB_REPOSITORY}" \
+              --title "Tagmint ${TAG} — Barcode Label Print (macOS & Windows)" \
+              --notes "$NOTES" \
+              --latest
+          else
             gh release create "$TAG" \
               -R "${GITHUB_REPOSITORY}" \
               --target "${GITHUB_SHA}" \
               --title "Tagmint ${TAG} — Barcode Label Print (macOS & Windows)" \
-              --notes "Official **Tagmint** desktop release with native ultra-sharp thermal engines (ZPL II, TSPL2, EPL2, EZPL, ESC/POS, SBPL, DPL, CPCL), exact-mm PDF, portable **\`.tmint\`** template bundles (SHA-256 verified), and three-tier persistent app memory." \
+              --notes "$NOTES" \
               --latest
           fi
 
@@ -73,8 +96,8 @@ jobs:
 
   build-macos:
     needs: prepare-release
-    timeout-minutes: 30
-    runs-on: macos-15-intel
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -86,9 +109,7 @@ jobs:
       - name: Verify Tagmint print & .tmint engines
         run: npm run test:engine
       - name: Build macOS installers (.dmg & .zip for arm64 + x64)
-        run: npm run build:mac
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: bash scripts/build-mac-dmg-linux.sh 1.0.0
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
